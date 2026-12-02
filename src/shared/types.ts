@@ -127,6 +127,7 @@ export interface PanelSyncState {
   leftOpen: boolean
   rightTab: RightPanelTab
   leftTab: LeftPanelTab
+  panelWidth: number
 }
 
 export interface OsdNotice {
@@ -140,5 +141,4 @@ export interface OsdNotice {
   frameNumber?: number
   frameCount?: number
   fps?: number
-  belowTitle?: boolean
 }

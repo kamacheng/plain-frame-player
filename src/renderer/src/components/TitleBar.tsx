@@ -5,10 +5,21 @@ interface Props {
   title: string
   fullscreen: boolean
   maximized: boolean
-  trackHover?: boolean
+  playing?: boolean
+  visible?: boolean
+  onHoverChange?: (hovered: boolean) => void
+  onDragChange?: (dragging: boolean) => void
 }
 
-export default function TitleBar({ title, fullscreen, maximized, trackHover = false }: Props) {
+export default function TitleBar({
+  title,
+  fullscreen,
+  maximized,
+  playing = false,
+  visible = true,
+  onHoverChange,
+  onDragChange
+}: Props) {
   const t = useT()
   const dragFrom = useRef<{ x: number; y: number } | null>(null)
   const dragging = useRef(false)
@@ -37,13 +48,17 @@ export default function TitleBar({ title, fullscreen, maximized, trackHover = fa
       if (Math.hypot(dx, dy) < 4) return
       dragging.current = true
       lastClick.current = 0
+      onDragChange?.(true)
       window.pf.dragStart()
     }
     window.pf.dragTo(dx, dy)
   }
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>): void => {
-    if (dragging.current) window.pf.dragEnd()
+    if (dragging.current) {
+      window.pf.dragEnd()
+      onDragChange?.(false)
+    }
     dragFrom.current = null
     dragging.current = false
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -53,13 +68,9 @@ export default function TitleBar({ title, fullscreen, maximized, trackHover = fa
 
   return (
     <div
-      className="titlebar"
-      onPointerEnter={() => {
-        if (trackHover) window.pf.titlebarHover(true)
-      }}
-      onPointerLeave={() => {
-        if (trackHover) window.pf.titlebarHover(false)
-      }}
+      className={`titlebar${playing ? ' playing' : ''}${visible ? '' : ' hidden'}`}
+      onPointerEnter={() => onHoverChange?.(true)}
+      onPointerLeave={() => onHoverChange?.(false)}
     >
       <div
         className="titlebar-drag"

@@ -97,7 +97,7 @@ export function useShortcuts({ state, onPlaylistDelete, onPlaylistArrow }: Short
         e.preventDefault()
         if (e.repeat) return
         const dir = e.key === 'ArrowRight' ? 'right' : 'left'
-        if (holdDir) releaseHold(false)
+        if (holdDir) releaseHold(true)
         holdDir = dir
         boostActive = false
         holdTimer = setTimeout(() => {

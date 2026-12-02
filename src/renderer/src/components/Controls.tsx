@@ -164,7 +164,7 @@ export default function Controls({ state, rightOpen, leftOpen }: Props) {
         <div className="grp left">
           <button
             className="ib s"
-            onClick={() => window.pf.toggleMute()}
+            onClick={() => window.pf.toggleMute(false)}
             title={state.mute ? t('osc.unmute') : t('osc.mute')}
           >
             {state.mute || state.volume === 0 ? <IcMute /> : <IcVolume />}

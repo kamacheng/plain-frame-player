@@ -49,7 +49,6 @@ const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity
 
 // Fixed golden-ratio floating capsule + slim 326px side panels
 const TITLEBAR_H = 36
-const TOP_HOTZONE_PX = 56
 const OSC_W = 520
 const OSC_H = 84
 const OSC_MIN_W = 360
@@ -64,7 +63,6 @@ const OSC_IDLE_HIDE_MS = 1000
 const OSC_LEAVE_HIDE_MS = 350
 const OSC_OPEN_PEEK_MS = 1600
 const TITLE_OPEN_PEEK_MS = 1600
-const TITLE_HIDE_MS = 450
 const FRAME_OSD_MS = 1500
 
 const ASPECT_TARGETS: Record<string, number> = {
@@ -74,7 +72,6 @@ const ASPECT_TARGETS: Record<string, number> = {
 }
 
 let mainWin: BrowserWindow | null = null
-let titleWin: BrowserWindow | null = null
 let oscWin: BrowserWindow | null = null
 let rightPanelWin: BrowserWindow | null = null
 let leftPanelWin: BrowserWindow | null = null
@@ -104,15 +101,6 @@ let oscHovered = false
 let oscScrubbing = false
 let oscHideTimer: ReturnType<typeof setTimeout> | null = null
 let oscAnimTimer: ReturnType<typeof setInterval> | null = null
-
-// Unified Acrylic Titlebar window state
-let titleShown = false
-let titleInZone = false
-let titleHovered = false
-let titleHideTimer: ReturnType<typeof setTimeout> | null = null
-let titlePeekTimer: ReturnType<typeof setTimeout> | null = null
-let titleWatchTimer: ReturnType<typeof setInterval> | null = null
-let titleAnimTimer: ReturnType<typeof setInterval> | null = null
 
 let mainWindowShown = false
 const pendingPrewarms: Array<() => void> = []
@@ -145,6 +133,11 @@ let activeBoostOsd = false
 let frameOsdActive = false
 let frameOsdId = 0
 let frameOsdTimer: ReturnType<typeof setTimeout> | null = null
+let seekAccDelta = 0
+let seekAccTimer: ReturnType<typeof setTimeout> | null = null
+let stepInFlight = false
+let stepPending: Array<'forward' | 'backward'> = []
+let stepGraceUntil = 0
 let suppressRevealUntil = 0
 let trashingInProgress = false
 let needsInitialFocus = false
@@ -173,7 +166,7 @@ function fmtShortTime(sec: number): string {
 }
 
 function allWindows(): BrowserWindow[] {
-  return [mainWin, titleWin, oscWin, rightPanelWin, leftPanelWin, menuWin].filter(
+  return [mainWin, oscWin, rightPanelWin, leftPanelWin, menuWin].filter(
     (w): w is BrowserWindow => Boolean(w && !w.isDestroyed())
   )
 }
@@ -197,7 +190,6 @@ function broadcastAll(channel: string, payload?: unknown): void {
  */
 function broadcastState(): void {
   sendSafe(mainWin, 'state:update', state)
-  if (titleShown) sendSafe(titleWin, 'state:update', state)
   if (oscShown) sendSafe(oscWin, 'state:update', state)
   if (rightOpen) sendSafe(rightPanelWin, 'state:update', state)
   if (leftOpen) sendSafe(leftPanelWin, 'state:update', state)
@@ -216,11 +208,19 @@ function emitTimeTick(force = false): void {
 }
 
 function currentPanelState(): PanelSyncState {
-  return { rightOpen, leftOpen, rightTab, leftTab }
+  return { rightOpen, leftOpen, rightTab, leftTab, panelWidth: panelWidth() }
 }
 
 function broadcastPanelState(): void {
   broadcastAll('ui:panel-state', currentPanelState())
+}
+
+function resetSeekAcc(): void {
+  seekAccDelta = 0
+  if (seekAccTimer) {
+    clearTimeout(seekAccTimer)
+    seekAccTimer = null
+  }
 }
 
 function clearFrameOsd(sendClear = true): void {
@@ -234,6 +234,7 @@ function clearFrameOsd(sendClear = true): void {
 }
 
 function pushFrameOsd(isNew: boolean): void {
+  resetSeekAcc()
   if (osdTimer) {
     clearTimeout(osdTimer)
     osdTimer = null
@@ -252,8 +253,7 @@ function pushFrameOsd(isNew: boolean): void {
     duration: state.duration,
     frameNumber: state.frameNumber,
     frameCount: state.frameCount,
-    fps: state.fps,
-    belowTitle: titleShown
+    fps: state.fps
   } satisfies OsdNotice)
   frameOsdTimer = setTimeout(() => {
     frameOsdTimer = null
@@ -261,7 +261,8 @@ function pushFrameOsd(isNew: boolean): void {
   }, FRAME_OSD_MS)
 }
 
-function showOsd(notice: Omit<OsdNotice, 'id'>, durationMs = 1400): void {
+function showOsd(notice: Omit<OsdNotice, 'id'>, durationMs = 1400, keepSeekAcc = false): void {
+  if (!keepSeekAcc) resetSeekAcc()
   clearFrameOsd(false)
   if (osdTimer) {
     clearTimeout(osdTimer)
@@ -363,8 +364,7 @@ function setWinOpacity(w: BrowserWindow | null, v: number): void {
 
 function parkOverlay(w: BrowserWindow | null): void {
   if (!w || w.isDestroyed()) return
-  const o = mainWin && !mainWin.isDestroyed() ? mainWin.getBounds() : { x: 0, y: 0 }
-  w.setBounds({ x: o.x, y: o.y, width: 1, height: 1 })
+  w.setBounds({ x: -3200, y: -3200, width: 1, height: 1 })
 }
 
 function prewarmChildWindow(
@@ -419,19 +419,8 @@ function cursorOverWin(w: BrowserWindow | null): boolean {
   return c.x >= b.x && c.x < b.x + b.width && c.y >= b.y && c.y < b.y + b.height
 }
 
-function cursorOverTitle(): boolean {
-  return titleShown && cursorOverWin(titleWin)
-}
-
 function cursorOverOsc(): boolean {
   return oscShown && cursorOverWin(oscWin)
-}
-
-function cursorInTopHotzone(): boolean {
-  if (!mainWin || mainWin.isDestroyed()) return false
-  const c = screen.getCursorScreenPoint()
-  const b = mainWin.getBounds()
-  return c.x >= b.x && c.x < b.x + b.width && c.y >= b.y && c.y <= b.y + TOP_HOTZONE_PX
 }
 
 function nudgeCursor(): void {
@@ -482,17 +471,6 @@ function panelWidth(): number {
   return Math.max(PANEL_MIN_W, Math.min(PANEL_MAX_W, maxAllowed))
 }
 
-function titleBounds(): Rectangle {
-  if (!mainWin || mainWin.isDestroyed()) return { x: 0, y: 0, width: 800, height: TITLEBAR_H }
-  const b = mainWin.getBounds()
-  return { x: b.x, y: b.y, width: b.width, height: TITLEBAR_H }
-}
-
-function layoutTitle(): void {
-  if (!titleWin || titleWin.isDestroyed() || !mainWin || mainWin.isDestroyed()) return
-  titleWin.setBounds(titleBounds())
-}
-
 /**
  * Fixed golden-ratio floating capsule (520x84).
  * Only shrinks gracefully when remaining free width is genuinely too narrow.
@@ -538,7 +516,6 @@ function layoutPanel(side: 'left' | 'right'): void {
 }
 
 function layoutAllChildren(): void {
-  if (titleShown) layoutTitle()
   if (oscShown) layoutOsc()
   if (rightOpen) layoutPanel('right')
   if (leftOpen) layoutPanel('left')
@@ -608,145 +585,6 @@ function fitWindowToVideo(): void {
   mainWin.setBounds({ x, y, width: targetW, height: targetH })
   lastNormalBounds = { x, y, width: targetW, height: targetH }
   layoutAllChildren()
-}
-
-// ----------------------------------------- Unified Acrylic Titlebar Logic --
-
-function clearTitleTimers(): void {
-  if (titleHideTimer) {
-    clearTimeout(titleHideTimer)
-    titleHideTimer = null
-  }
-  if (titlePeekTimer) {
-    clearTimeout(titlePeekTimer)
-    titlePeekTimer = null
-  }
-}
-
-function stopTitleWatch(): void {
-  if (titleWatchTimer) {
-    clearInterval(titleWatchTimer)
-    titleWatchTimer = null
-  }
-}
-
-function startTitleWatch(): void {
-  if (titleWatchTimer) return
-  titleWatchTimer = setInterval(() => {
-    if (!titleShown || !state.hasMedia) {
-      stopTitleWatch()
-      return
-    }
-    if (rightOpen || leftOpen || titlePeekTimer || dragOriginBounds) return
-    if (!cursorOverTitle() && !cursorInTopHotzone()) {
-      titleInZone = false
-      titleHovered = false
-      syncTitlebarVisibility()
-    }
-  }, 260)
-}
-
-function setTitlebarVisible(open: boolean, immediate = false): void {
-  if (!titleWin || titleWin.isDestroyed()) return
-  if (titleAnimTimer) {
-    clearInterval(titleAnimTimer)
-    titleAnimTimer = null
-  }
-  if (open) {
-    layoutTitle()
-    ensureChildVisible(titleWin, CORNER_DONOTROUND)
-    sendSafe(titleWin, 'state:update', state)
-    titleWin.setIgnoreMouseEvents(false)
-    startTitleWatch()
-    const wasShown = titleShown
-    if (!titleShown || titleWin.getOpacity() < 0.99) {
-      titleShown = true
-      if (immediate) setWinOpacity(titleWin, 1)
-      else animateOpacity(titleWin, titleWin.getOpacity(), 1, 140, t => (titleAnimTimer = t))
-    }
-    if (!wasShown && frameOsdActive) pushFrameOsd(false)
-  } else {
-    stopTitleWatch()
-    if (!titleShown && !immediate) return
-    titleShown = false
-    titleWin.setIgnoreMouseEvents(true)
-    returnFocusIfFocused(titleWin)
-    if (immediate) {
-      setWinOpacity(titleWin, 0)
-      parkOverlay(titleWin)
-    } else {
-      animateOpacity(
-        titleWin,
-        titleWin.getOpacity(),
-        0,
-        150,
-        t => (titleAnimTimer = t),
-        () => {
-          if (!titleShown) parkOverlay(titleWin)
-        }
-      )
-    }
-    if (frameOsdActive) pushFrameOsd(false)
-  }
-}
-
-function peekTitlebar(durationMs = TITLE_OPEN_PEEK_MS): void {
-  if (!state.hasMedia) return
-  if (titleHideTimer) {
-    clearTimeout(titleHideTimer)
-    titleHideTimer = null
-  }
-  if (titlePeekTimer) {
-    clearTimeout(titlePeekTimer)
-    titlePeekTimer = null
-  }
-  setTitlebarVisible(true)
-  titlePeekTimer = setTimeout(() => {
-    titlePeekTimer = null
-    syncTitlebarVisibility()
-  }, durationMs)
-}
-
-function syncTitlebarVisibility(immediate = false): void {
-  if (!state.hasMedia) {
-    clearTitleTimers()
-    titleInZone = false
-    titleHovered = false
-    setTitlebarVisible(false, true)
-    return
-  }
-  const holding =
-    titleInZone || titleHovered || rightOpen || leftOpen || Boolean(titlePeekTimer) || Boolean(dragOriginBounds)
-  if (holding) {
-    if (titleHideTimer) {
-      clearTimeout(titleHideTimer)
-      titleHideTimer = null
-    }
-    setTitlebarVisible(true, immediate)
-  } else {
-    if (!titleShown) return
-    if (immediate) {
-      if (titleHideTimer) {
-        clearTimeout(titleHideTimer)
-        titleHideTimer = null
-      }
-      setTitlebarVisible(false, true)
-      return
-    }
-    if (titleHideTimer) return
-    titleHideTimer = setTimeout(() => {
-      titleHideTimer = null
-      if (!state.hasMedia || rightOpen || leftOpen || titlePeekTimer) return
-      if (cursorOverTitle() || cursorInTopHotzone()) {
-        titleHovered = cursorOverTitle()
-        titleInZone = cursorInTopHotzone()
-        return
-      }
-      titleInZone = false
-      titleHovered = false
-      setTitlebarVisible(false)
-    }, TITLE_HIDE_MS)
-  }
 }
 
 // ------------------------------- Bottom Hotzone & Fast-Hide Floating OSC ---
@@ -888,7 +726,6 @@ function setPanelVisible(side: 'left' | 'right', open: boolean): void {
   }
 
   if (oscShown) layoutOsc()
-  syncTitlebarVisibility()
   broadcastPanelState()
 }
 
@@ -976,9 +813,6 @@ function toggleFullscreen(): void {
   thumbs.hide()
   suppressRevealUntil = Date.now() + 400
   oscInZone = false
-  titleInZone = false
-  titleHovered = false
-  clearTitleTimers()
 
   if (preFsBounds) {
     const target = preFsBounds
@@ -1002,7 +836,6 @@ function toggleFullscreen(): void {
     layoutAllChildren()
     hideOsc(true)
   }
-  syncTitlebarVisibility(true)
   broadcastState()
 }
 
@@ -1038,12 +871,17 @@ function startBoost(dir: 'forward' | 'backward'): void {
   if (dir === 'forward') {
     // If already playing at >= configured hold speed, smoothly double current speed
     const rate = boostSavedSpeed >= cfgRate - 0.05 ? Math.min(8, +(boostSavedSpeed * 2).toFixed(2)) : cfgRate
+    stepPending = []
+    stepGraceUntil = 0
     if (state.eofReached) {
       state.eofReached = false
       void mpv.command(['seek', 0, 'absolute'])
     }
     mpv.setProperty('speed', rate)
-    if (boostSavedPause) mpv.setProperty('pause', false)
+    if (boostSavedPause) {
+      state.pause = false
+      mpv.setProperty('pause', false)
+    }
     showOsd({ kind: 'boost', boostDir: 'forward', boostRate: rate })
     return
   }
@@ -1188,6 +1026,9 @@ function saveCurrentResume(): void {
 function loadPlaylistItem(index: number): void {
   if (index < 0 || index >= state.playlist.length) return
   stopBoost()
+  resetSeekAcc()
+  stepPending = []
+  stepGraceUntil = 0
   clearFrameOsd(true)
   saveCurrentResume()
   const item = state.playlist[index]
@@ -1200,6 +1041,9 @@ function loadPlaylistItem(index: number): void {
   state.eofReached = false
   state.timePos = 0
   state.duration = 0
+  state.frameNumber = 0
+  state.frameCount = 0
+  state.fps = 0
   state.tracks = []
   state.aid = false
   state.sid = false
@@ -1219,7 +1063,7 @@ function loadPlaylistItem(index: number): void {
   void thumbs.syncFile(item.path)
 
   showOsc(OSC_OPEN_PEEK_MS)
-  peekTitlebar(TITLE_OPEN_PEEK_MS)
+  sendSafe(mainWin, 'ui:title-peek', TITLE_OPEN_PEEK_MS)
   broadcastState()
 
   if (!rightOpen && !leftOpen && !menuOpen) {
@@ -1233,6 +1077,9 @@ function loadPlaylistItem(index: number): void {
 
 function returnToEmptyState(): void {
   stopBoost()
+  resetSeekAcc()
+  stepPending = []
+  stepGraceUntil = 0
   clearFrameOsd(true)
   saveCurrentResume()
   state.hasMedia = false
@@ -1243,6 +1090,9 @@ function returnToEmptyState(): void {
   state.eofReached = false
   state.timePos = 0
   state.duration = 0
+  state.frameNumber = 0
+  state.frameCount = 0
+  state.fps = 0
   state.tracks = []
   state.aid = false
   state.sid = false
@@ -1255,7 +1105,6 @@ function returnToEmptyState(): void {
   void thumbs.syncFile(null)
   hideOsc(true)
   closeContextMenu()
-  syncTitlebarVisibility(true)
   broadcastState()
   focusMain()
 }
@@ -1538,7 +1387,7 @@ function startMpv(): void {
       if (typeof data === 'number' && isFinite(data)) {
         state.timePos = data
         emitTimeTick(state.pause)
-        if (frameOsdActive) pushFrameOsd(false)
+        if (frameOsdActive && !stepInFlight) pushFrameOsd(false)
         const now = Date.now()
         if (now - lastPosSave > 5000) {
           lastPosSave = now
@@ -1551,7 +1400,7 @@ function startMpv(): void {
       if (typeof data === 'number' && isFinite(data)) {
         state.frameNumber = data
         emitTimeTick(state.pause)
-        if (frameOsdActive) pushFrameOsd(false)
+        if (frameOsdActive && !stepInFlight) pushFrameOsd(false)
       }
       return
     }
@@ -1559,6 +1408,11 @@ function startMpv(): void {
     switch (name) {
       case 'pause':
         if (typeof data === 'boolean') {
+          if (!data && state.pause && (stepInFlight || Date.now() < stepGraceUntil)) {
+            // Suppress mpv's transient 1-frame unpause during frame-step / frame-back-step
+            // so neither state.pause nor the top-left x / y counter flickers or vanishes.
+            return
+          }
           state.pause = data
           if (data) saveCurrentResume()
           else clearFrameOsd(true)
@@ -1711,39 +1565,9 @@ function createWindows(): void {
   })
   loadWindowUrl(mainWin, 'win=main')
 
-  // Unified Acrylic Top Titlebar child window (playing state — 100% same glass as Left/Right panels!)
+  // Floating Acrylic OSC Capsule (Scheme 1, fixed 520x84)
   // NOTE: resizable: true + minWidth/minHeight: 0 + will-resize preventDefault avoids Electron's
   // Win11 high-DPI setBounds() bug that shrinks resizable:false frameless windows by ~25px!
-  titleWin = new BrowserWindow({
-    width: 900,
-    height: TITLEBAR_H,
-    minWidth: 0,
-    minHeight: 0,
-    frame: false,
-    transparent: false,
-    backgroundMaterial: 'acrylic',
-    resizable: true,
-    movable: false,
-    minimizable: false,
-    maximizable: false,
-    skipTaskbar: true,
-    focusable: true,
-    hasShadow: false,
-    roundedCorners: false,
-    parent: mainWin,
-    show: false,
-    webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
-    }
-  })
-  titleWin.on('will-resize', e => e.preventDefault())
-  titleWin.webContents.once('did-finish-load', () => {
-    if (titleWin && !titleWin.isDestroyed()) schedulePrewarm(titleWin, CORNER_DONOTROUND, () => titleShown)
-  })
-  loadWindowUrl(titleWin, 'win=title')
-
-  // Floating Acrylic OSC Capsule (Scheme 1, fixed 520x84)
   oscWin = new BrowserWindow({
     width: OSC_W,
     height: OSC_H,
@@ -1879,6 +1703,7 @@ function createWindows(): void {
   mainWin.on('resize', () => {
     rememberNormalBounds()
     layoutAllChildren()
+    if (leftOpen) broadcastPanelState()
   })
 
   mainWin.on('maximize', () => {
@@ -1920,11 +1745,6 @@ function createWindows(): void {
   })
 
   mainWin.on('restore', () => {
-    if (titleShown && titleWin && !titleWin.isDestroyed()) {
-      layoutTitle()
-      ensureChildVisible(titleWin, CORNER_DONOTROUND)
-      setWinOpacity(titleWin, 1)
-    }
     if (oscShown && oscWin && !oscWin.isDestroyed()) {
       layoutOsc()
       ensureChildVisible(oscWin, CORNER_ROUND)
@@ -1963,7 +1783,6 @@ function createWindows(): void {
 
   mainWin.on('closed', () => {
     mainWin = null
-    titleWin = null
     oscWin = null
     rightPanelWin = null
     leftPanelWin = null
@@ -2050,31 +1869,51 @@ function registerIpc(): void {
   ipcMain.on('mpv:toggle-pause', () => {
     if (!state.hasMedia || !mpv?.isConnected) return
     if (state.eofReached && state.pause) {
+      stepPending = []
+      stepGraceUntil = 0
+      clearFrameOsd(false)
       state.eofReached = false
       state.pause = false
       void mpv.command(['seek', 0, 'absolute'])
       mpv.setProperty('pause', false)
       scheduleOscHide()
+      showOsd({ kind: 'text', text: tr('toast.playing') }, 900)
       broadcastState()
       return
     }
     const next = !state.pause
+    if (!next) {
+      stepPending = []
+      stepGraceUntil = 0
+      clearFrameOsd(false)
+    }
     state.pause = next
     mpv.setProperty('pause', next)
+    showOsd({ kind: 'text', text: tr(next ? 'toast.paused' : 'toast.playing') }, 900)
     broadcastState()
   })
 
   ipcMain.on('mpv:set-pause', (_ev, paused: boolean) => {
     if (!state.hasMedia) return
-    if (!paused && state.eofReached) {
-      state.eofReached = false
-      void mpv?.command(['seek', 0, 'absolute'])
+    const changed = state.pause !== paused
+    if (!paused) {
+      stepPending = []
+      stepGraceUntil = 0
+      clearFrameOsd(false)
+      if (state.eofReached) {
+        state.eofReached = false
+        void mpv?.command(['seek', 0, 'absolute'])
+      }
     }
+    state.pause = paused
     mpv?.setProperty('pause', paused)
+    if (changed) showOsd({ kind: 'text', text: tr(paused ? 'toast.paused' : 'toast.playing') }, 900)
+    broadcastState()
   })
 
   ipcMain.on('mpv:seek', (_ev, sec: number) => {
     if (!state.hasMedia) return
+    resetSeekAcc()
     state.eofReached = false
     void mpv?.command(['seek', Math.max(0, sec), 'absolute'])
   })
@@ -2084,36 +1923,90 @@ function registerIpc(): void {
     state.eofReached = false
     void mpv?.command(['seek', delta, exact ? 'relative+exact' : 'relative'])
     if (showHint) {
-      const n = Math.abs(Math.round(delta))
-      showOsd({ kind: 'text', text: tr(delta >= 0 ? 'toast.seekFwd' : 'toast.seekBack', { n }) }, 900)
+      const sameDir = seekAccTimer !== null && Math.sign(delta) === Math.sign(seekAccDelta)
+      seekAccDelta = sameDir ? seekAccDelta + delta : delta
+      if (seekAccTimer) clearTimeout(seekAccTimer)
+      seekAccTimer = setTimeout(() => {
+        seekAccTimer = null
+        seekAccDelta = 0
+      }, 1000)
+      const n = Math.abs(Math.round(seekAccDelta))
+      showOsd(
+        { kind: 'text', text: tr(seekAccDelta >= 0 ? 'toast.seekFwd' : 'toast.seekBack', { n }) },
+        1000,
+        true
+      )
     }
   })
 
   ipcMain.on('mpv:boost-start', (_ev, dir: 'forward' | 'backward') => startBoost(dir))
   ipcMain.on('mpv:boost-stop', () => stopBoost())
 
-  const stepFrame = async (dir: 'forward' | 'backward'): Promise<void> => {
-    if (!state.hasMedia || !mpv?.isConnected) return
-    if (dir === 'backward') state.eofReached = false
-    const isNew = !frameOsdActive
-    pushFrameOsd(isNew)
+  const drainFrameSteps = async (): Promise<void> => {
+    if (stepInFlight) return
+    stepInFlight = true
     try {
-      await mpv.command([dir === 'forward' ? 'frame-step' : 'frame-back-step'])
-      const [pos, fnum] = await Promise.all([
-        mpv.command(['get_property', 'time-pos']).catch(() => null),
-        mpv.command(['get_property', 'estimated-frame-number']).catch(() => null)
-      ])
-      if (typeof pos === 'number' && isFinite(pos)) state.timePos = pos
-      if (typeof fnum === 'number' && isFinite(fnum)) state.frameNumber = fnum
-    } catch {
-      /* ignore start/end boundary errors */
+      while (stepPending.length > 0 && state.hasMedia && mpv?.isConnected && state.pause) {
+        const dir = stepPending.shift()!
+        stepGraceUntil = Math.max(stepGraceUntil, Date.now() + 1000)
+        if (dir === 'backward') state.eofReached = false
+        try {
+          await mpv.command([dir === 'forward' ? 'frame-step' : 'frame-back-step'])
+          // mpv briefly unpauses / seeks while executing frame-step / frame-back-step;
+          // wait briefly until both pause and seeking settle on the target frame.
+          await sleep(18)
+          for (let i = 0; i < 35; i++) {
+            if (!state.pause) break
+            const [paused, seeking] = await Promise.all([
+              mpv.command(['get_property', 'pause']).catch(() => true),
+              mpv.command(['get_property', 'seeking']).catch(() => false)
+            ])
+            if (paused !== false && seeking !== true) break
+            await sleep(15)
+          }
+          const [pos, fnum, fcnt, fpsVal] = await Promise.all([
+            mpv.command(['get_property', 'time-pos']).catch(() => null),
+            mpv.command(['get_property', 'estimated-frame-number']).catch(() => null),
+            mpv.command(['get_property', 'estimated-frame-count']).catch(() => null),
+            state.fps <= 0 ? mpv.command(['get_property', 'container-fps']).catch(() => null) : Promise.resolve(null)
+          ])
+          if (typeof pos === 'number' && isFinite(pos)) state.timePos = pos
+          if (typeof fnum === 'number' && isFinite(fnum)) state.frameNumber = fnum
+          if (typeof fcnt === 'number' && isFinite(fcnt) && fcnt > 0) state.frameCount = fcnt
+          if (typeof fpsVal === 'number' && isFinite(fpsVal) && fpsVal > 0) state.fps = fpsVal
+        } catch {
+          /* ignore start/end boundary errors */
+        }
+        if (!state.pause) break
+        // Guard against any lagging transient pause=false IPC event right after the step
+        stepGraceUntil = Date.now() + 900
+        emitTimeTick(true)
+        pushFrameOsd(false)
+      }
+    } finally {
+      stepInFlight = false
     }
-    emitTimeTick(true)
-    if (frameOsdActive) pushFrameOsd(false)
   }
 
-  ipcMain.on('mpv:frame-step', () => void stepFrame('forward'))
-  ipcMain.on('mpv:frame-back-step', () => void stepFrame('backward'))
+  const enqueueFrameStep = (dir: 'forward' | 'backward'): void => {
+    if (!state.hasMedia || !mpv?.isConnected) return
+    if (dir === 'backward') state.eofReached = false
+    if (!state.pause) {
+      state.pause = true
+      broadcastState()
+    }
+    stepGraceUntil = Math.max(stepGraceUntil, Date.now() + 1000)
+    pushFrameOsd(!frameOsdActive)
+    if (stepPending.length < 3) {
+      stepPending.push(dir)
+    } else if (stepPending[stepPending.length - 1] !== dir) {
+      stepPending[stepPending.length - 1] = dir
+    }
+    void drainFrameSteps()
+  }
+
+  ipcMain.on('mpv:frame-step', () => enqueueFrameStep('forward'))
+  ipcMain.on('mpv:frame-back-step', () => enqueueFrameStep('backward'))
   ipcMain.on('mpv:set-speed', (_ev, rate: number, showHint: boolean) => {
     if (!state.hasMedia) return
     const clamped = Math.max(0.25, Math.min(8, Number(rate) || 1))
@@ -2122,17 +2015,41 @@ function registerIpc(): void {
   })
   ipcMain.on('mpv:set-volume', (_ev, vol: number) => {
     const clamped = Math.max(0, Math.min(100, Math.round(vol)))
+    state.volume = clamped
     mpv?.setProperty('volume', clamped)
-    if (clamped > 0 && state.mute) mpv?.setProperty('mute', false)
+    if (clamped > 0 && state.mute) {
+      state.mute = false
+      mpv?.setProperty('mute', false)
+    }
+    broadcastState()
   })
   ipcMain.on('mpv:volume-by', (_ev, delta: number) => {
     const next = Math.max(0, Math.min(100, Math.round(state.volume + delta)))
+    state.volume = next
     mpv?.setProperty('volume', next)
-    if (next > 0 && state.mute) mpv?.setProperty('mute', false)
+    if (next > 0 && state.mute) {
+      state.mute = false
+      mpv?.setProperty('mute', false)
+    }
+    broadcastState()
+    if (state.hasMedia) {
+      showOsd(
+        { kind: 'text', text: state.mute && next === 0 ? tr('toast.muted') : tr('toast.volume', { v: next }) },
+        1000
+      )
+    }
   })
-  ipcMain.on('mpv:toggle-mute', () => {
+  ipcMain.on('mpv:toggle-mute', (_ev, showHint = true) => {
     const next = !state.mute
+    state.mute = next
     mpv?.setProperty('mute', next)
+    broadcastState()
+    if (showHint && state.hasMedia) {
+      showOsd(
+        { kind: 'text', text: next ? tr('toast.muted') : tr('toast.volume', { v: Math.round(state.volume) }) },
+        1000
+      )
+    }
   })
 
   ipcMain.on('mpv:set-aid', (_ev, id: number | false) => {
@@ -2165,7 +2082,7 @@ function registerIpc(): void {
       const stamp = fmtShortTime(state.timePos).replace(/:/g, '-')
       const outName = `${base}_${stamp}_${Date.now() % 10000}.png`
       await mpv.command(['screenshot-to-file', join(dir, outName), 'subtitles'])
-      showOsd({ kind: 'text', text: tr('toast.screenshotSaved', { name: outName }) }, 2000)
+      showOsd({ kind: 'text', text: tr('toast.screenshotSaved') }, 1400)
     } catch {
       showOsd({ kind: 'text', text: tr('toast.screenshotFailed') }, 1600)
     }
@@ -2370,31 +2287,6 @@ function registerIpc(): void {
     oscScrubbing = active
     if (active) clearOscHideTimer()
     else scheduleOscHide()
-  })
-
-  // Dedicated Top Hotzone Acrylic Titlebar reveal / hide
-  ipcMain.on('titlebar:peek', (_ev, inZone: boolean) => {
-    if (Date.now() < suppressRevealUntil) return
-    if (!inZone && cursorOverTitle()) {
-      titleHovered = true
-      titleInZone = false
-      syncTitlebarVisibility()
-      return
-    }
-    if (titleInZone !== inZone) {
-      titleInZone = inZone
-      syncTitlebarVisibility()
-    }
-  })
-  ipcMain.on('titlebar:hover', (_ev, hovered: boolean) => {
-    if (!hovered && cursorOverTitle()) return
-    const nextHover = hovered
-    const nextInZone = hovered ? titleInZone : cursorInTopHotzone()
-    if (titleHovered !== nextHover || titleInZone !== nextInZone) {
-      titleHovered = nextHover
-      titleInZone = nextInZone
-      syncTitlebarVisibility()
-    }
   })
 
   ipcMain.on('thumb:preview', (_ev, sec: number, clientX: number) => {

@@ -7,6 +7,7 @@ import EmptyState from '../components/EmptyState'
 import OsdOverlay from '../components/OsdOverlay'
 
 const TOP_HOTZONE_PX = 56
+const TITLE_HIDE_MS = 450
 
 export default function MainView() {
   const state = usePlayerState(false)
@@ -14,11 +15,11 @@ export default function MainView() {
   const [osd, setOsd] = useState<OsdNotice | null>(null)
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [cursorHidden, setCursorHidden] = useState(false)
+  const [titleVisible, setTitleVisible] = useState(true)
 
   const dragOrigin = useRef<{ x: number; y: number } | null>(null)
   const windowDragging = useRef(false)
   const lastDragEndedAt = useRef(0)
-  const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cursorTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const dragDepth = useRef(0)
   const lastMouse = useRef<{ x: number; y: number }>({ x: -1, y: -1 })
@@ -26,12 +27,81 @@ export default function MainView() {
   const lastInBottom = useRef(false)
   const lastBottomPing = useRef(0)
 
-  // Menu-dismiss guard: clicking video to close an open context menu never toggles pause
+  // DOM Titlebar auto-hide / peek state
+  const titleInZoneRef = useRef(false)
+  const titleHoveredRef = useRef(false)
+  const titleDraggingRef = useRef(false)
+  const titlePeekingRef = useRef(false)
+  const titleHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const titlePeekTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const suppressTitleUntil = useRef(0)
+  const hasMediaRef = useRef(state.hasMedia)
+  const panelsOpenRef = useRef(panelState.leftOpen || panelState.rightOpen)
+  const prevFullscreen = useRef(state.fullscreen)
+  hasMediaRef.current = state.hasMedia
+  panelsOpenRef.current = panelState.leftOpen || panelState.rightOpen
+
+  // Menu-dismiss guard: clicking video to close an open context menu swallows double-click
   const menuOpenRef = useRef(false)
   const lastMenuClosedAt = useRef(0)
   const swallowClick = useRef(false)
 
+  const clearTitleHide = (): void => {
+    if (titleHideTimer.current) {
+      clearTimeout(titleHideTimer.current)
+      titleHideTimer.current = null
+    }
+  }
+
+  const syncTitleVisible = (immediateHide = false): void => {
+    const holding =
+      !hasMediaRef.current ||
+      panelsOpenRef.current ||
+      titlePeekingRef.current ||
+      titleInZoneRef.current ||
+      titleHoveredRef.current ||
+      titleDraggingRef.current
+
+    if (holding) {
+      clearTitleHide()
+      setTitleVisible(true)
+      return
+    }
+
+    if (immediateHide) {
+      clearTitleHide()
+      setTitleVisible(false)
+      return
+    }
+
+    if (!titleHideTimer.current) {
+      titleHideTimer.current = setTimeout(() => {
+        titleHideTimer.current = null
+        const stillHolding =
+          !hasMediaRef.current ||
+          panelsOpenRef.current ||
+          titlePeekingRef.current ||
+          titleInZoneRef.current ||
+          titleHoveredRef.current ||
+          titleDraggingRef.current
+        if (!stillHolding) setTitleVisible(false)
+      }, TITLE_HIDE_MS)
+    }
+  }
+
   useEffect(() => window.pf.onOsd(setOsd), [])
+  useEffect(() => {
+    return window.pf.onTitlePeek(durationMs => {
+      if (titlePeekTimer.current) clearTimeout(titlePeekTimer.current)
+      titlePeekingRef.current = true
+      syncTitleVisible()
+      titlePeekTimer.current = setTimeout(() => {
+        titlePeekTimer.current = null
+        titlePeekingRef.current = false
+        syncTitleVisible(true)
+      }, Math.max(200, durationMs || 1600))
+    })
+  }, [])
   useEffect(() => {
     return window.pf.onMenuState(open => {
       if (menuOpenRef.current && !open) lastMenuClosedAt.current = Date.now()
@@ -45,20 +115,34 @@ export default function MainView() {
         window.pf.dragEnd()
       }
       dragOrigin.current = null
+      lastInTop.current = false
+      titleInZoneRef.current = false
+      titleHoveredRef.current = false
+      titleDraggingRef.current = false
+      syncTitleVisible()
     }
     window.addEventListener('blur', onBlur)
     return () => {
       window.removeEventListener('blur', onBlur)
-      if (clickTimer.current) clearTimeout(clickTimer.current)
       if (cursorTimer.current) clearTimeout(cursorTimer.current)
+      if (titleHideTimer.current) clearTimeout(titleHideTimer.current)
+      if (titlePeekTimer.current) clearTimeout(titlePeekTimer.current)
     }
   }, [])
 
   const bumpCursor = (): void => {
     setCursorHidden(false)
     if (cursorTimer.current) clearTimeout(cursorTimer.current)
-    if (state.fullscreen && state.hasMedia && !panelState.leftOpen && !panelState.rightOpen) {
+    if (
+      state.fullscreen &&
+      state.hasMedia &&
+      !panelState.leftOpen &&
+      !panelState.rightOpen &&
+      !titleHoveredRef.current &&
+      !titleDraggingRef.current
+    ) {
       cursorTimer.current = setTimeout(() => {
+        if (titleHoveredRef.current || titleDraggingRef.current) return
         setCursorHidden(true)
         requestAnimationFrame(() => window.pf.nudgeCursor())
       }, 1200)
@@ -73,9 +157,37 @@ export default function MainView() {
   }, [state.fullscreen, state.hasMedia, panelState.leftOpen, panelState.rightOpen])
 
   useEffect(() => {
+    if (!state.hasMedia) {
+      if (titlePeekTimer.current) {
+        clearTimeout(titlePeekTimer.current)
+        titlePeekTimer.current = null
+      }
+      titlePeekingRef.current = false
+      titleInZoneRef.current = false
+      titleHoveredRef.current = false
+      titleDraggingRef.current = false
+      lastInTop.current = false
+      lastInBottom.current = false
+    }
+    syncTitleVisible()
+  }, [state.hasMedia, panelState.leftOpen, panelState.rightOpen])
+
+  useEffect(() => {
+    if (prevFullscreen.current === state.fullscreen) return
+    prevFullscreen.current = state.fullscreen
+    suppressTitleUntil.current = Date.now() + 350
+    if (titlePeekTimer.current) {
+      clearTimeout(titlePeekTimer.current)
+      titlePeekTimer.current = null
+    }
+    titlePeekingRef.current = false
+    titleInZoneRef.current = false
+    titleHoveredRef.current = false
+    titleDraggingRef.current = false
     lastInTop.current = false
     lastInBottom.current = false
-  }, [state.hasMedia, state.fullscreen])
+    syncTitleVisible(true)
+  }, [state.fullscreen])
 
   useShortcuts({
     state,
@@ -101,10 +213,6 @@ export default function MainView() {
       const dy = e.screenY - dragOrigin.current.y
       if (!windowDragging.current && Math.hypot(dx, dy) >= 8) {
         windowDragging.current = true
-        if (clickTimer.current) {
-          clearTimeout(clickTimer.current)
-          clickTimer.current = null
-        }
         try {
           e.currentTarget.setPointerCapture(e.pointerId)
         } catch {
@@ -129,16 +237,17 @@ export default function MainView() {
     bumpCursor()
 
     if (state.hasMedia) {
-      const inTop = e.clientY <= TOP_HOTZONE_PX
+      const now = Date.now()
+      const inTop = now >= suppressTitleUntil.current && e.clientY <= TOP_HOTZONE_PX
       const bottomBand = Math.max(124, Math.min(164, window.innerHeight * 0.24))
       const inBottom = !inTop && e.clientY >= window.innerHeight - bottomBand
 
       if (inTop !== lastInTop.current) {
         lastInTop.current = inTop
-        window.pf.titlebarPeek(inTop)
+        titleInZoneRef.current = inTop
+        syncTitleVisible()
       }
 
-      const now = Date.now()
       if (inBottom !== lastInBottom.current || (inBottom && now - lastBottomPing.current >= 180)) {
         lastInBottom.current = inBottom
         if (inBottom) lastBottomPing.current = now
@@ -179,24 +288,15 @@ export default function MainView() {
     }
   }
 
-  const onCanvasClick = (): void => {
+  // Single-click on video does nothing; double-click toggles fullscreen
+  const onCanvasDoubleClick = (): void => {
     if (!state.hasMedia) return
     if (Date.now() - lastDragEndedAt.current < 260) return
     const dismissingMenu =
       swallowClick.current || menuOpenRef.current || Date.now() - lastMenuClosedAt.current < 260
     swallowClick.current = false
     if (dismissingMenu) return
-
-    if (clickTimer.current) {
-      clearTimeout(clickTimer.current)
-      clickTimer.current = null
-      window.pf.toggleFullscreen()
-      return
-    }
-    clickTimer.current = setTimeout(() => {
-      clickTimer.current = null
-      window.pf.togglePause()
-    }, 220)
+    window.pf.toggleFullscreen()
   }
 
   const onWheel = (e: WheelEvent<HTMLDivElement>): void => {
@@ -244,7 +344,9 @@ export default function MainView() {
         if (state.hasMedia) {
           lastInTop.current = false
           lastInBottom.current = false
-          window.pf.titlebarPeek(false)
+          titleInZoneRef.current = false
+          titleHoveredRef.current = false
+          syncTitleVisible()
           window.pf.oscPeek(false)
         }
       }}
@@ -259,18 +361,44 @@ export default function MainView() {
         onPointerDown={onCanvasPointerDown}
         onPointerUp={endCanvasDrag}
         onPointerCancel={endCanvasDrag}
-        onClick={onCanvasClick}
+        onDoubleClick={onCanvasDoubleClick}
       />
 
-      {!state.hasMedia && (
-        <>
-          <EmptyState settingsOpen={panelState.leftOpen} />
-          {/* Empty state keeps transparent TitleBar directly over mainWin's Acrylic backdrop */}
-          <TitleBar title="Plain Frame" fullscreen={state.fullscreen} maximized={state.maximized} />
-        </>
-      )}
+      {!state.hasMedia && <EmptyState settingsOpen={panelState.leftOpen} />}
 
-      <OsdOverlay notice={osd} />
+      {/* Always inside mainWin DOM: exact 36px height + native Win11 rounded corners preserved */}
+      <TitleBar
+        title={state.hasMedia ? state.title : 'Plain Frame'}
+        fullscreen={state.fullscreen}
+        maximized={state.maximized}
+        playing={state.hasMedia}
+        visible={!state.hasMedia || titleVisible}
+        onHoverChange={hovered => {
+          titleHoveredRef.current = hovered
+          if (hovered) {
+            lastInTop.current = false
+            titleInZoneRef.current = false
+            setCursorHidden(false)
+            if (cursorTimer.current) {
+              clearTimeout(cursorTimer.current)
+              cursorTimer.current = null
+            }
+          } else {
+            bumpCursor()
+          }
+          syncTitleVisible()
+        }}
+        onDragChange={dragging => {
+          titleDraggingRef.current = dragging
+          syncTitleVisible()
+        }}
+      />
+
+      <OsdOverlay
+        notice={osd}
+        titleVisible={!state.hasMedia || titleVisible}
+        leftInset={panelState.leftOpen ? panelState.panelWidth : 0}
+      />
       <div className="drop-ring" />
     </div>
   )

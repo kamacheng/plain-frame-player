@@ -4,6 +4,8 @@
   --panel-inactive: rgba(18, 18, 20, 0.57);
   --empty-scrim: rgba(14, 14, 16, 0.24);
   --empty-scrim-inactive: rgba(14, 14, 16, 0.36);
+  --title-scrim: rgba(34, 34, 37, 0.71);
+  --title-scrim-inactive: rgba(34, 34, 37, 0.77);
 
   /* High-contrast monochrome neutral palette (legible over pure white OR black scenes) */
   --track-dark: rgba(0, 0, 0, 0.36);
@@ -41,6 +43,7 @@
 body.app-inactive {
   --panel: var(--panel-inactive);
   --empty-scrim: var(--empty-scrim-inactive);
+  --title-scrim: var(--title-scrim-inactive);
 }
 
 * {
@@ -94,23 +97,30 @@ body,
   background: rgba(255, 255, 255, 0.05);
 }
 
-/* ---------- Unified Acrylic Titlebar ---------- */
-
-.title-win {
-  position: fixed;
-  inset: 0;
-  background: var(--panel);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
+/* ---------- Unified Titlebar (Clipped cleanly to Win11 rounded corners) ---------- */
 
 .titlebar {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
   height: 36px;
   display: flex;
   align-items: center;
   z-index: 40;
   background: transparent;
+  opacity: 1;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.titlebar.playing {
+  background: var(--title-scrim);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.titlebar.hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .titlebar-drag {
@@ -255,78 +265,41 @@ body,
   color: var(--text);
 }
 
-/* ---------- Lightweight Monochrome OSD ---------- */
+/* ---------- Unified Top-Left Monochrome OSD ---------- */
 
 .osd-wrap {
-  position: absolute;
-  left: 50%;
-  bottom: 124px;
-  transform: translateX(-50%);
-  z-index: 45;
-  pointer-events: none;
-}
-
-.osd-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 16px;
-  border-radius: 9px;
-  background: rgba(18, 18, 20, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  animation: osd-in 0.13s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-:root[data-cjk] .osd-pill {
-  font-size: 14px;
-}
-
-.osd-boost {
-  letter-spacing: 0.05em;
-  font-variant-numeric: tabular-nums;
-  padding: 7px 18px;
-  border-radius: 999px;
-}
-
-/* Minimal top-left x / y frame step counter */
-.osd-frame-wrap {
   position: absolute;
   top: 14px;
   left: 16px;
   z-index: 45;
   pointer-events: none;
-  transition: top 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: top 0.14s cubic-bezier(0.16, 1, 0.3, 1), left 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.osd-frame-wrap.below-title {
+.osd-wrap.below-title {
   top: 46px;
 }
 
-.osd-frame-badge {
+.osd-badge {
   display: inline-block;
+  max-width: min(360px, 60vw);
   padding: 4px 10px;
   border-radius: 6px;
-  background: rgba(16, 16, 18, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  color: rgba(255, 255, 255, 0.92);
+  background: rgba(16, 16, 18, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.94);
   font-size: 12.5px;
   font-weight: 500;
   letter-spacing: 0.03em;
   font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-@keyframes osd-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
+:root[data-cjk] .osd-badge {
+  font-size: 13px;
 }
 
 /* ---------- Scheme 1 Floating Acrylic Capsule (520x84) ---------- */

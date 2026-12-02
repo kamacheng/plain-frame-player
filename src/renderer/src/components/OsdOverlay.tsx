@@ -1,22 +1,22 @@
 import type { OsdNotice } from '@shared/types'
 
-export default function OsdOverlay({ notice }: { notice: OsdNotice | null }) {
+export default function OsdOverlay({
+  notice,
+  titleVisible = false,
+  leftInset = 0
+}: {
+  notice: OsdNotice | null
+  titleVisible?: boolean
+  leftInset?: number
+}) {
   if (!notice) return null
 
+  let label = ''
   if (notice.kind === 'boost') {
     const isFwd = notice.boostDir !== 'backward'
     const rate = notice.boostRate ?? 3
-    return (
-      <div className="osd-wrap">
-        <div className="osd-pill osd-boost" key={notice.id}>
-          <span>{isFwd ? '»' : '«'}</span>
-          <span>{`${+rate.toFixed(2)}×`}</span>
-        </div>
-      </div>
-    )
-  }
-
-  if (notice.kind === 'frame') {
+    label = `${isFwd ? '»' : '«'} ${+rate.toFixed(2)}×`
+  } else if (notice.kind === 'frame') {
     const pos = Math.max(0, notice.timePos ?? 0)
     const dur = Math.max(0, notice.duration ?? 0)
     const fps = notice.fps ?? 0
@@ -32,23 +32,19 @@ export default function OsdOverlay({ notice }: { notice: OsdNotice | null }) {
         : fps > 0 && dur > 0
           ? Math.floor(dur * fps)
           : 0
-
-    const label = totalFrames > 0 ? `${frameNum} / ${totalFrames}` : `${frameNum}`
-
-    return (
-      <div className={`osd-frame-wrap${notice.belowTitle ? ' below-title' : ''}`}>
-        <div className="osd-frame-badge" key={notice.id}>
-          {label}
-        </div>
-      </div>
-    )
+    label = totalFrames > 0 ? `${frameNum} / ${totalFrames}` : `${frameNum}`
+  } else {
+    label = notice.text ?? ''
   }
 
+  if (!label) return null
+
   return (
-    <div className="osd-wrap">
-      <div className="osd-pill" key={notice.id}>
-        {notice.text}
-      </div>
+    <div
+      className={`osd-wrap${titleVisible ? ' below-title' : ''}`}
+      style={leftInset > 0 ? { left: leftInset + 16 } : undefined}
+    >
+      <div className="osd-badge">{label}</div>
     </div>
   )
 }

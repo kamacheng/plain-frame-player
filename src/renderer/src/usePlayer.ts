@@ -34,7 +34,8 @@ export function usePanelState(): PanelSyncState {
     rightOpen: false,
     leftOpen: false,
     rightTab: 'tracks',
-    leftTab: 'settings'
+    leftTab: 'settings',
+    panelWidth: 326
   })
   useEffect(() => {
     void window.pf.getPanelState().then(setPanelState)

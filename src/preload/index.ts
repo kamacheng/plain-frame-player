@@ -43,7 +43,7 @@ const api = {
   setSpeed: (rate: number, showHint = false): void => ipcRenderer.send('mpv:set-speed', rate, showHint),
   setVolume: (vol: number): void => ipcRenderer.send('mpv:set-volume', vol),
   volumeBy: (delta: number): void => ipcRenderer.send('mpv:volume-by', delta),
-  toggleMute: (): void => ipcRenderer.send('mpv:toggle-mute'),
+  toggleMute: (showHint = true): void => ipcRenderer.send('mpv:toggle-mute', showHint),
 
   setAudioTrack: (id: number | false): void => ipcRenderer.send('mpv:set-aid', id),
   setSubTrack: (id: number | false): void => ipcRenderer.send('mpv:set-sid', id),
@@ -99,8 +99,7 @@ const api = {
   oscPeek: (inZone: boolean): void => ipcRenderer.send('osc:peek', inZone),
   oscHover: (hovered: boolean): void => ipcRenderer.send('osc:hover', hovered),
   oscScrubbing: (active: boolean): void => ipcRenderer.send('osc:scrubbing', active),
-  titlebarPeek: (inZone: boolean): void => ipcRenderer.send('titlebar:peek', inZone),
-  titlebarHover: (hovered: boolean): void => ipcRenderer.send('titlebar:hover', hovered),
+  onTitlePeek: (cb: (durationMs: number) => void) => on('ui:title-peek', cb),
 
   thumbPreview: (sec: number, clientX: number): void =>
     ipcRenderer.send('thumb:preview', sec, clientX),
