@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, screen, shell, type Rectangle } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, screen, shell, type Rectangle } from 'electron'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { MpvController } from './mpv'
@@ -16,14 +16,15 @@ import {
 } from './store'
 import {
   INITIAL_PLAYER_STATE,
-  type LeftPanelTab,
   type OsdNotice,
   type PanelSyncState,
   type PlayerState,
   type RepeatMode,
   type RightPanelTab,
   type Settings,
-  type TrackInfo
+  type SettingsTab,
+  type TrackInfo,
+  type UpdateCheckResult
 } from '@shared/types'
 import { effectiveLocale, translate, type I18nKey } from '@shared/i18n'
 
@@ -47,14 +48,15 @@ const SUB_EXTS = new Set(['srt', 'ass', 'ssa', 'vtt', 'sub', 'idx', 'sup', 'lrc'
 const MAX_FOLDER_SCAN = 500
 const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 
-// Fixed golden-ratio floating capsule + slim 326px side panels
-const TITLEBAR_H = 36
+// Fixed golden-ratio floating capsule + slim DOM right sidebar + centered movable settings window
 const OSC_W = 520
 const OSC_H = 84
 const OSC_MIN_W = 360
 const OSC_BOTTOM_GAP = 24
-const PANEL_MIN_W = 280
-const PANEL_MAX_W = 326
+const RIGHT_PANEL_MIN_W = 272
+const RIGHT_PANEL_MAX_W = 312
+const SETTINGS_W = 512
+const SETTINGS_H = 416
 const WIN_MIN_W = 680
 const WIN_MIN_H = 360
 
@@ -74,7 +76,7 @@ const ASPECT_TARGETS: Record<string, number> = {
 let mainWin: BrowserWindow | null = null
 let oscWin: BrowserWindow | null = null
 let rightPanelWin: BrowserWindow | null = null
-let leftPanelWin: BrowserWindow | null = null
+let settingsWin: BrowserWindow | null = null
 let menuWin: BrowserWindow | null = null
 
 let mpv: MpvController | null = null
@@ -90,9 +92,13 @@ let lastNormalBounds: Rectangle | null = null
 let bouncingOsMax = false
 
 let rightOpen = false
-let leftOpen = false
-let rightTab: RightPanelTab = 'tracks'
-let leftTab: LeftPanelTab = 'settings'
+let rightTab: RightPanelTab = 'playlist'
+let rightAnim: ReturnType<typeof setInterval> | null = null
+let mainTitleVisible = false
+let settingsOpen = false
+let settingsTab: SettingsTab = 'settings'
+let settingsAnim: ReturnType<typeof setInterval> | null = null
+let settingsDragOrigin: Rectangle | null = null
 
 // Floating OSC hotzone & fast hide state
 let oscShown = false
@@ -107,9 +113,6 @@ const pendingPrewarms: Array<() => void> = []
 
 let menuOpen = false
 let menuAnchor: { x: number; y: number } | null = null
-
-let rightAnim: ReturnType<typeof setInterval> | null = null
-let leftAnim: ReturnType<typeof setInterval> | null = null
 
 let dragOriginBounds: Rectangle | null = null
 let resizeOrigin: { edge: string; bounds: Rectangle } | null = null
@@ -166,7 +169,7 @@ function fmtShortTime(sec: number): string {
 }
 
 function allWindows(): BrowserWindow[] {
-  return [mainWin, oscWin, rightPanelWin, leftPanelWin, menuWin].filter(
+  return [mainWin, oscWin, rightPanelWin, settingsWin, menuWin].filter(
     (w): w is BrowserWindow => Boolean(w && !w.isDestroyed())
   )
 }
@@ -192,7 +195,7 @@ function broadcastState(): void {
   sendSafe(mainWin, 'state:update', state)
   if (oscShown) sendSafe(oscWin, 'state:update', state)
   if (rightOpen) sendSafe(rightPanelWin, 'state:update', state)
-  if (leftOpen) sendSafe(leftPanelWin, 'state:update', state)
+  if (settingsOpen) sendSafe(settingsWin, 'state:update', state)
   if (menuOpen) sendSafe(menuWin, 'state:update', state)
 }
 
@@ -208,7 +211,7 @@ function emitTimeTick(force = false): void {
 }
 
 function currentPanelState(): PanelSyncState {
-  return { rightOpen, leftOpen, rightTab, leftTab, panelWidth: panelWidth() }
+  return { rightOpen, rightTab, settingsOpen, settingsTab }
 }
 
 function broadcastPanelState(): void {
@@ -464,28 +467,25 @@ function animateOpacity(
 
 // ------------------------------------------------------------------ Layout --
 
-function panelWidth(): number {
-  if (!mainWin || mainWin.isDestroyed()) return PANEL_MAX_W
+function rightPanelWidth(): number {
+  if (!mainWin || mainWin.isDestroyed()) return RIGHT_PANEL_MAX_W
   const b = mainWin.getBounds()
-  const maxAllowed = Math.max(PANEL_MIN_W, Math.floor(b.width * 0.42))
-  return Math.max(PANEL_MIN_W, Math.min(PANEL_MAX_W, maxAllowed))
+  const maxAllowed = Math.max(RIGHT_PANEL_MIN_W, Math.floor(b.width * 0.42))
+  return Math.max(RIGHT_PANEL_MIN_W, Math.min(RIGHT_PANEL_MAX_W, maxAllowed))
 }
 
 /**
  * Fixed golden-ratio floating capsule (520x84).
- * Only shrinks gracefully when remaining free width is genuinely too narrow.
+ * Smoothly re-centers in the unobstructed space when the right media sidebar is open.
  */
 function oscBounds(): Rectangle {
   if (!mainWin || mainWin.isDestroyed()) return { x: 0, y: 0, width: OSC_W, height: OSC_H }
   const b = mainWin.getBounds()
-  const pw = panelWidth()
-  const leftInset = leftOpen ? pw : 0
-  const rightInset = rightOpen ? pw : 0
-  const freeLeft = b.x + leftInset
-  const freeW = Math.max(OSC_MIN_W, b.width - leftInset - rightInset)
+  const rightInset = rightOpen ? rightPanelWidth() : 0
+  const freeW = Math.max(OSC_MIN_W, b.width - rightInset)
 
   const w = Math.round(Math.max(OSC_MIN_W, Math.min(OSC_W, freeW - 32)))
-  const x = Math.round(freeLeft + (freeW - w) / 2)
+  const x = Math.round(b.x + (freeW - w) / 2)
   const y = Math.round(b.y + b.height - OSC_H - OSC_BOTTOM_GAP)
   return { x, y, width: w, height: OSC_H }
 }
@@ -495,30 +495,38 @@ function layoutOsc(): void {
   oscWin.setBounds(oscBounds())
 }
 
-function panelBounds(side: 'left' | 'right'): Rectangle {
-  if (!mainWin || mainWin.isDestroyed()) return { x: 0, y: 0, width: PANEL_MAX_W, height: 500 }
+function centerSettingsBounds(): Rectangle {
+  if (!mainWin || mainWin.isDestroyed()) return { x: 160, y: 120, width: SETTINGS_W, height: SETTINGS_H }
   const b = mainWin.getBounds()
-  const w = panelWidth()
-  const topOffset = TITLEBAR_H
-  const h = Math.max(200, b.height - topOffset)
+  const disp = screen.getDisplayMatching(b)
+  const area = disp.workArea
+  let x = Math.round(b.x + (b.width - SETTINGS_W) / 2)
+  let y = Math.round(b.y + (b.height - SETTINGS_H) / 2)
+  x = Math.max(area.x + 8, Math.min(x, area.x + area.width - SETTINGS_W - 8))
+  y = Math.max(area.y + 8, Math.min(y, area.y + area.height - SETTINGS_H - 8))
+  return { x, y, width: SETTINGS_W, height: SETTINGS_H }
+}
+
+function rightPanelBounds(): Rectangle {
+  if (!mainWin || mainWin.isDestroyed()) return { x: 0, y: 0, width: RIGHT_PANEL_MAX_W, height: 540 }
+  const b = mainWin.getBounds()
+  const w = rightPanelWidth()
   return {
-    x: side === 'left' ? b.x : b.x + b.width - w,
-    y: b.y + topOffset,
+    x: b.x + b.width - w,
+    y: b.y,
     width: w,
-    height: h
+    height: b.height
   }
 }
 
-function layoutPanel(side: 'left' | 'right'): void {
-  const pw = side === 'left' ? leftPanelWin : rightPanelWin
-  if (!pw || pw.isDestroyed()) return
-  pw.setBounds(panelBounds(side))
+function layoutRightPanel(): void {
+  if (!rightPanelWin || rightPanelWin.isDestroyed() || !mainWin || mainWin.isDestroyed()) return
+  rightPanelWin.setBounds(rightPanelBounds())
 }
 
 function layoutAllChildren(): void {
   if (oscShown) layoutOsc()
-  if (rightOpen) layoutPanel('right')
-  if (leftOpen) layoutPanel('left')
+  if (rightOpen) layoutRightPanel()
 }
 
 // ------------------------------------ Always-On Zero-Black-Bar Auto-Fit ----
@@ -668,64 +676,91 @@ function scheduleOscHide(customMs?: number): void {
   }, delay)
 }
 
-// ------------------------------------------------------------ Side Panels --
+// ------------------------------------ Right Acrylic Sidebar & Settings Modal --
 
-function setPanelVisible(side: 'left' | 'right', open: boolean): void {
-  const pw = side === 'left' ? leftPanelWin : rightPanelWin
-  if (!pw || pw.isDestroyed()) return
+function rightPanelCorner(): number {
+  return preFsBounds ? CORNER_DONOTROUND : CORNER_ROUND
+}
 
-  if (side === 'left') leftOpen = open
-  else rightOpen = open
-
-  if (open) {
-    const other: 'left' | 'right' = side === 'left' ? 'right' : 'left'
-    if ((other === 'left' && leftOpen) || (other === 'right' && rightOpen)) {
-      setPanelVisible(other, false)
-    }
+function setRightVisible(open: boolean): void {
+  const next = state.hasMedia ? open : false
+  if (!rightPanelWin || rightPanelWin.isDestroyed()) {
+    rightOpen = false
+    return
   }
+  rightOpen = next
 
-  if (side === 'left' && leftAnim) {
-    clearInterval(leftAnim)
-    leftAnim = null
-  }
-  if (side === 'right' && rightAnim) {
+  if (rightAnim) {
     clearInterval(rightAnim)
     rightAnim = null
   }
 
-  if (open) {
+  if (next) {
     closeContextMenu()
-    layoutPanel(side)
-    ensureChildVisible(pw, CORNER_DONOTROUND)
-    sendSafe(pw, 'state:update', state)
-    sendSafe(pw, 'ui:panel-state', currentPanelState())
-    pw.setIgnoreMouseEvents(false)
-    sendSafe(pw, 'ui:panel-reveal', true)
-    animateOpacity(pw, pw.getOpacity(), 1, 170, t => {
-      if (side === 'left') leftAnim = t
-      else rightAnim = t
-    })
+    layoutRightPanel()
+    ensureChildVisible(rightPanelWin, rightPanelCorner())
+    sendSafe(rightPanelWin, 'state:update', state)
+    sendSafe(rightPanelWin, 'ui:panel-state', currentPanelState())
+    sendSafe(rightPanelWin, 'ui:title-visible', mainTitleVisible)
+    rightPanelWin.setIgnoreMouseEvents(false)
+    sendSafe(rightPanelWin, 'ui:panel-reveal', true)
+    animateOpacity(rightPanelWin, rightPanelWin.getOpacity(), 1, 160, t => (rightAnim = t))
   } else {
-    pw.setIgnoreMouseEvents(true)
-    returnFocusIfFocused(pw)
-    sendSafe(pw, 'ui:panel-reveal', false)
+    rightPanelWin.setIgnoreMouseEvents(true)
+    returnFocusIfFocused(rightPanelWin)
+    sendSafe(rightPanelWin, 'ui:panel-reveal', false)
     animateOpacity(
-      pw,
-      pw.getOpacity(),
+      rightPanelWin,
+      rightPanelWin.getOpacity(),
       0,
       140,
-      t => {
-        if (side === 'left') leftAnim = t
-        else rightAnim = t
-      },
+      t => (rightAnim = t),
       () => {
-        const stillOpen = side === 'left' ? leftOpen : rightOpen
-        if (!stillOpen) parkOverlay(pw)
+        if (!rightOpen) parkOverlay(rightPanelWin)
       }
     )
   }
 
   if (oscShown) layoutOsc()
+  broadcastPanelState()
+}
+
+function setSettingsVisible(open: boolean): void {
+  if (!settingsWin || settingsWin.isDestroyed()) return
+  settingsOpen = open
+
+  if (settingsAnim) {
+    clearInterval(settingsAnim)
+    settingsAnim = null
+  }
+
+  if (open) {
+    closeContextMenu()
+    settingsDragOrigin = null
+    settingsWin.setBounds(centerSettingsBounds())
+    ensureChildVisible(settingsWin, CORNER_ROUND)
+    sendSafe(settingsWin, 'state:update', state)
+    sendSafe(settingsWin, 'settings:changed', settings)
+    sendSafe(settingsWin, 'ui:panel-state', currentPanelState())
+    settingsWin.setIgnoreMouseEvents(false)
+    animateOpacity(settingsWin, settingsWin.getOpacity(), 1, 150, t => (settingsAnim = t))
+    settingsWin.focus()
+  } else {
+    settingsDragOrigin = null
+    settingsWin.setIgnoreMouseEvents(true)
+    returnFocusIfFocused(settingsWin)
+    animateOpacity(
+      settingsWin,
+      settingsWin.getOpacity(),
+      0,
+      130,
+      t => (settingsAnim = t),
+      () => {
+        if (!settingsOpen) parkOverlay(settingsWin)
+      }
+    )
+  }
+
   broadcastPanelState()
 }
 
@@ -745,11 +780,13 @@ function closeContextMenu(): void {
 }
 
 function openContextMenu(screenX: number, screenY: number): void {
-  if (!menuWin || menuWin.isDestroyed() || !state.hasMedia) return
+  if (!menuWin || menuWin.isDestroyed()) return
   menuOpen = true
   menuAnchor = { x: Math.round(screenX), y: Math.round(screenY) }
-  hideOsc(true)
-  thumbs.hide()
+  if (state.hasMedia) {
+    hideOsc(true)
+    thumbs.hide()
+  }
   sendSafe(menuWin, 'state:update', state)
   sendSafe(menuWin, 'menu:opened')
   sendSafe(mainWin, 'menu:state', true)
@@ -759,7 +796,7 @@ function positionAndRevealMenu(w: number, h: number): void {
   if (!menuOpen || !menuAnchor || !menuWin || menuWin.isDestroyed()) return
   const disp = screen.getDisplayNearestPoint(menuAnchor)
   const area = preFsBounds ? disp.bounds : disp.workArea
-  const width = Math.max(182, Math.min(310, Math.ceil(w)))
+  const width = Math.max(176, Math.min(320, Math.ceil(w)))
   const height = Math.max(40, Math.min(area.height - 20, Math.ceil(h)))
   let x = menuAnchor.x
   let y = menuAnchor.y
@@ -824,6 +861,10 @@ function toggleFullscreen(): void {
     mainWin.setAlwaysOnTop(settings.alwaysOnTop, 'normal')
     setCornerPreference(mainWin, CORNER_DEFAULT)
     mainWin.setBounds(target)
+    if (rightOpen && rightPanelWin && !rightPanelWin.isDestroyed()) {
+      childCorners.set(rightPanelWin, CORNER_ROUND)
+      setCornerPreference(rightPanelWin, CORNER_ROUND)
+    }
     layoutAllChildren()
   } else {
     fsWasMaximized = isMaxed()
@@ -832,6 +873,10 @@ function toggleFullscreen(): void {
     state.fullscreen = true
     setCornerPreference(mainWin, CORNER_DONOTROUND)
     mainWin.setBounds(disp.bounds)
+    if (rightOpen && rightPanelWin && !rightPanelWin.isDestroyed()) {
+      childCorners.set(rightPanelWin, CORNER_DONOTROUND)
+      setCornerPreference(rightPanelWin, CORNER_DONOTROUND)
+    }
     syncFsTopmost()
     layoutAllChildren()
     hideOsc(true)
@@ -1066,11 +1111,11 @@ function loadPlaylistItem(index: number): void {
   sendSafe(mainWin, 'ui:title-peek', TITLE_OPEN_PEEK_MS)
   broadcastState()
 
-  if (!rightOpen && !leftOpen && !menuOpen) {
+  if (!settingsOpen && !menuOpen) {
     needsInitialFocus = true
     focusMain()
     setTimeout(() => {
-      if (needsInitialFocus && !rightOpen && !leftOpen && !menuOpen) focusMain()
+      if (needsInitialFocus && !settingsOpen && !menuOpen) focusMain()
     }, 160)
   }
 }
@@ -1105,6 +1150,7 @@ function returnToEmptyState(): void {
   void thumbs.syncFile(null)
   hideOsc(true)
   closeContextMenu()
+  if (rightOpen) setRightVisible(false)
   broadcastState()
   focusMain()
 }
@@ -1370,11 +1416,11 @@ function startMpv(): void {
         void mpv?.command(['seek', sec, 'absolute'])
         showOsd({ kind: 'text', text: tr('toast.resumed', { time: fmtShortTime(sec) }) }, 1800)
       }
-      if (needsInitialFocus && !rightOpen && !leftOpen && !menuOpen) {
+      if (needsInitialFocus && !settingsOpen && !menuOpen) {
         focusMain()
       }
     } else if (ev === 'video-reconfig') {
-      if (needsInitialFocus && !rightOpen && !leftOpen && !menuOpen) {
+      if (needsInitialFocus && !settingsOpen && !menuOpen) {
         needsInitialFocus = false
         focusMain()
       }
@@ -1603,9 +1649,9 @@ function createWindows(): void {
   })
   loadWindowUrl(oscWin, 'win=osc')
 
-  // Right Acrylic Panel (Tracks & Subtitles | Playlist)
+  // Full-Height Right Acrylic Media Sidebar (Playlist | Audio & Subtitles)
   rightPanelWin = new BrowserWindow({
-    width: PANEL_MAX_W,
+    width: RIGHT_PANEL_MAX_W,
     height: 540,
     minWidth: 0,
     minHeight: 0,
@@ -1619,7 +1665,7 @@ function createWindows(): void {
     skipTaskbar: true,
     focusable: true,
     hasShadow: false,
-    roundedCorners: false,
+    roundedCorners: true,
     parent: mainWin,
     show: false,
     webPreferences: {
@@ -1629,14 +1675,17 @@ function createWindows(): void {
   })
   rightPanelWin.on('will-resize', e => e.preventDefault())
   rightPanelWin.webContents.once('did-finish-load', () => {
-    if (rightPanelWin && !rightPanelWin.isDestroyed()) schedulePrewarm(rightPanelWin, CORNER_DONOTROUND, () => rightOpen)
+    if (rightPanelWin && !rightPanelWin.isDestroyed()) {
+      schedulePrewarm(rightPanelWin, rightPanelCorner(), () => rightOpen)
+    }
   })
   loadWindowUrl(rightPanelWin, 'win=right')
 
-  // Left Acrylic Panel (Settings | Shortcuts)
-  leftPanelWin = new BrowserWindow({
-    width: PANEL_MAX_W,
-    height: 540,
+  // Independent Centered & Movable Acrylic Settings / Shortcuts Window
+  // Can be freely dragged anywhere on screen — even outside mainWin or to a second monitor!
+  settingsWin = new BrowserWindow({
+    width: SETTINGS_W,
+    height: SETTINGS_H,
     minWidth: 0,
     minHeight: 0,
     frame: false,
@@ -1648,8 +1697,8 @@ function createWindows(): void {
     maximizable: false,
     skipTaskbar: true,
     focusable: true,
-    hasShadow: false,
-    roundedCorners: false,
+    hasShadow: true,
+    roundedCorners: true,
     parent: mainWin,
     show: false,
     webPreferences: {
@@ -1657,16 +1706,18 @@ function createWindows(): void {
       sandbox: false
     }
   })
-  leftPanelWin.on('will-resize', e => e.preventDefault())
-  leftPanelWin.webContents.once('did-finish-load', () => {
-    if (leftPanelWin && !leftPanelWin.isDestroyed()) schedulePrewarm(leftPanelWin, CORNER_DONOTROUND, () => leftOpen)
+  settingsWin.on('will-resize', e => e.preventDefault())
+  settingsWin.webContents.once('did-finish-load', () => {
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      schedulePrewarm(settingsWin, CORNER_ROUND, () => settingsOpen)
+    }
   })
-  loadWindowUrl(leftPanelWin, 'win=left')
+  loadWindowUrl(settingsWin, 'win=settings')
 
   // Right-click Acrylic Context Menu
   menuWin = new BrowserWindow({
-    width: 204,
-    height: 280,
+    width: 248,
+    height: 360,
     minWidth: 0,
     minHeight: 0,
     frame: false,
@@ -1678,7 +1729,7 @@ function createWindows(): void {
     maximizable: false,
     skipTaskbar: true,
     focusable: true,
-    hasShadow: false,
+    hasShadow: true,
     roundedCorners: true,
     parent: mainWin,
     show: false,
@@ -1703,7 +1754,6 @@ function createWindows(): void {
   mainWin.on('resize', () => {
     rememberNormalBounds()
     layoutAllChildren()
-    if (leftOpen) broadcastPanelState()
   })
 
   mainWin.on('maximize', () => {
@@ -1751,14 +1801,13 @@ function createWindows(): void {
       setWinOpacity(oscWin, 1)
     }
     if (rightOpen && rightPanelWin && !rightPanelWin.isDestroyed()) {
-      layoutPanel('right')
-      ensureChildVisible(rightPanelWin, CORNER_DONOTROUND)
+      layoutRightPanel()
+      ensureChildVisible(rightPanelWin, rightPanelCorner())
       setWinOpacity(rightPanelWin, 1)
     }
-    if (leftOpen && leftPanelWin && !leftPanelWin.isDestroyed()) {
-      layoutPanel('left')
-      ensureChildVisible(leftPanelWin, CORNER_DONOTROUND)
-      setWinOpacity(leftPanelWin, 1)
+    if (settingsOpen && settingsWin && !settingsWin.isDestroyed()) {
+      ensureChildVisible(settingsWin, CORNER_ROUND)
+      setWinOpacity(settingsWin, 1)
     }
   })
 
@@ -1785,7 +1834,7 @@ function createWindows(): void {
     mainWin = null
     oscWin = null
     rightPanelWin = null
-    leftPanelWin = null
+    settingsWin = null
     menuWin = null
     app.quit()
   })
@@ -1798,10 +1847,97 @@ function extractArgFiles(argv: string[]): string[] {
   return argv.slice(skip).filter(a => a && !a.startsWith('-') && existsSync(a))
 }
 
+const REPO_URL = 'https://github.com/kamacheng/plain-frame-player'
+const LATEST_RELEASE_API = 'https://api.github.com/repos/kamacheng/plain-frame-player/releases/latest'
+
+function defaultScreenshotDir(): string {
+  return join(app.getPath('pictures'), 'Plain Frame')
+}
+
+function resolveScreenshotDir(): string {
+  const custom = settings.screenshotDir?.trim()
+  return custom || defaultScreenshotDir()
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map(n => Number.parseInt(n, 10) || 0)
+  const pb = b.replace(/^v/i, '').split('.').map(n => Number.parseInt(n, 10) || 0)
+  const len = Math.max(pa.length, pb.length)
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0
+    const db = pb[i] ?? 0
+    if (da !== db) return da - db
+  }
+  return 0
+}
+
 function registerIpc(): void {
   ipcMain.handle('state:get', () => state)
   ipcMain.handle('settings:get', () => settings)
+  ipcMain.handle('settings:default-screenshot-dir', () => defaultScreenshotDir())
+  ipcMain.handle('settings:choose-screenshot-dir', async () => {
+    const owner = settingsWin && !settingsWin.isDestroyed() && settingsOpen ? settingsWin : mainWin
+    if (!owner) return null
+    const cur = resolveScreenshotDir()
+    const res = await dialog.showOpenDialog(owner, {
+      title: tr('dialog.chooseScreenshotDir'),
+      defaultPath: existsSync(cur) ? cur : app.getPath('pictures'),
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (res.canceled || !res.filePaths[0]) return null
+    const chosen = res.filePaths[0]
+    settings = updateSetting('screenshotDir', chosen)
+    broadcastAll('settings:changed', settings)
+    return chosen
+  })
+  ipcMain.on('settings:open-screenshot-dir', () => {
+    const dir = resolveScreenshotDir()
+    try {
+      mkdirSync(dir, { recursive: true })
+      void shell.openPath(dir)
+    } catch {
+      /* ignore */
+    }
+  })
   ipcMain.handle('app:locale', () => osLocale())
+  ipcMain.handle('app:version', () => app.getVersion())
+  ipcMain.handle('app:check-update', async (): Promise<UpdateCheckResult> => {
+    const currentVersion = app.getVersion()
+    try {
+      const res = await net.fetch(LATEST_RELEASE_API, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `PlainFrame/${currentVersion}`
+        },
+        signal: AbortSignal.timeout(8000)
+      })
+      if (res.status === 404) {
+        return { status: 'latest', currentVersion }
+      }
+      if (!res.ok) {
+        return { status: 'error', currentVersion }
+      }
+      const data = (await res.json()) as { tag_name?: string; html_url?: string }
+      const rawTag = typeof data.tag_name === 'string' ? data.tag_name.trim() : ''
+      const latestVersion = rawTag.replace(/^v/i, '')
+      if (latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
+        return {
+          status: 'available',
+          currentVersion,
+          latestVersion,
+          url: typeof data.html_url === 'string' && data.html_url.startsWith(REPO_URL) ? data.html_url : `${REPO_URL}/releases/latest`
+        }
+      }
+      return { status: 'latest', currentVersion }
+    } catch {
+      return { status: 'error', currentVersion }
+    }
+  })
+  ipcMain.on('app:open-external', (_ev, url: string) => {
+    if (typeof url === 'string' && url.startsWith(REPO_URL)) {
+      void shell.openExternal(url)
+    }
+  })
   ipcMain.handle('ui:panel-state-get', () => currentPanelState())
 
   ipcMain.handle('settings:set', (_ev, key: keyof Settings, value: Settings[keyof Settings]) => {
@@ -2076,13 +2212,27 @@ function registerIpc(): void {
   ipcMain.on('mpv:screenshot', async () => {
     if (!state.hasMedia || !mpv?.isConnected) return
     try {
-      const dir = join(app.getPath('pictures'), 'Plain Frame')
+      const dir = resolveScreenshotDir()
       mkdirSync(dir, { recursive: true })
       const base = basename(state.filename, extname(state.filename)).replace(/[<>:"/\\|?*]+/g, '_')
       const stamp = fmtShortTime(state.timePos).replace(/:/g, '-')
       const outName = `${base}_${stamp}_${Date.now() % 10000}.png`
-      await mpv.command(['screenshot-to-file', join(dir, outName), 'subtitles'])
-      showOsd({ kind: 'text', text: tr('toast.screenshotSaved') }, 1400)
+      const outPath = join(dir, outName)
+      await mpv.command(['screenshot-to-file', outPath, 'subtitles'])
+
+      // Auto-copy saved screenshot PNG to Windows system clipboard
+      try {
+        let img = nativeImage.createFromPath(outPath)
+        if (img.isEmpty()) {
+          await sleep(45)
+          img = nativeImage.createFromPath(outPath)
+        }
+        if (!img.isEmpty()) clipboard.writeImage(img)
+      } catch {
+        /* best-effort clipboard write */
+      }
+
+      showOsd({ kind: 'text', text: tr('toast.screenshotSaved') }, 1500)
     } catch {
       showOsd({ kind: 'text', text: tr('toast.screenshotFailed') }, 1600)
     }
@@ -2196,11 +2346,6 @@ function registerIpc(): void {
     let { x, y, width, height } = b
     if (edge.includes('e')) width = Math.max(WIN_MIN_W, b.width + dx)
     if (edge.includes('s')) height = Math.max(WIN_MIN_H, b.height + dy)
-    if (edge.includes('w')) {
-      const nextW = Math.max(WIN_MIN_W, b.width - dx)
-      x = b.x + (b.width - nextW)
-      width = nextW
-    }
     mainWin.setBounds({ x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) })
   })
   ipcMain.on('win:resize-end', () => {
@@ -2208,47 +2353,81 @@ function registerIpc(): void {
     rememberNormalBounds()
   })
 
-  ipcMain.on('ui:toggle-panel', (_ev, side: 'right' | 'left', tab?: RightPanelTab | LeftPanelTab) => {
-    if (side === 'right') {
-      const rTab = tab === 'tracks' || tab === 'playlist' ? tab : undefined
-      if (rTab && rightOpen && rightTab !== rTab) {
-        rightTab = rTab
-        broadcastPanelState()
-        return
-      }
-      if (rTab) rightTab = rTab
-      setPanelVisible('right', !rightOpen)
-    } else {
-      const lTab = tab === 'settings' || tab === 'shortcuts' ? tab : undefined
-      if (lTab && leftOpen && leftTab !== lTab) {
-        leftTab = lTab
-        broadcastPanelState()
-        return
-      }
-      if (lTab) leftTab = lTab
-      setPanelVisible('left', !leftOpen)
+  ipcMain.on('ui:title-visible', (_ev, visible: boolean) => {
+    mainTitleVisible = Boolean(visible)
+    sendSafe(rightPanelWin, 'ui:title-visible', mainTitleVisible)
+  })
+  ipcMain.on('ui:title-overlay-hover', (_ev, hovered: boolean) => {
+    sendSafe(mainWin, 'ui:title-overlay-hover', Boolean(hovered))
+  })
+  ipcMain.on('ui:title-overlay-drag', (_ev, dragging: boolean) => {
+    sendSafe(mainWin, 'ui:title-overlay-drag', Boolean(dragging))
+  })
+
+  ipcMain.on('ui:toggle-right', (_ev, tab?: RightPanelTab) => {
+    if (!state.hasMedia) return
+    const rTab = tab === 'tracks' || tab === 'playlist' ? tab : undefined
+    if (rTab && rightOpen && rightTab !== rTab) {
+      rightTab = rTab
+      broadcastPanelState()
+      return
     }
+    if (rTab) rightTab = rTab
+    setRightVisible(!rightOpen)
   })
   ipcMain.on('ui:right-tab', (_ev, tab: RightPanelTab) => {
     rightTab = tab
     broadcastPanelState()
   })
-  ipcMain.on('ui:left-tab', (_ev, tab: LeftPanelTab) => {
-    leftTab = tab
+  ipcMain.on('ui:toggle-settings', (_ev, tab?: SettingsTab) => {
+    const sTab = tab === 'settings' || tab === 'shortcuts' || tab === 'about' ? tab : undefined
+    if (sTab && settingsOpen && settingsTab !== sTab) {
+      settingsTab = sTab
+      broadcastPanelState()
+      settingsWin?.focus()
+      return
+    }
+    if (sTab) settingsTab = sTab
+    setSettingsVisible(!settingsOpen)
+  })
+  ipcMain.on('ui:close-settings', () => {
+    if (settingsOpen) setSettingsVisible(false)
+  })
+  ipcMain.on('ui:settings-tab', (_ev, tab: SettingsTab) => {
+    settingsTab = tab
     broadcastPanelState()
   })
+  ipcMain.on('settings:drag-start', () => {
+    if (!settingsWin || settingsWin.isDestroyed() || !settingsOpen) return
+    settingsDragOrigin = settingsWin.getBounds()
+  })
+  ipcMain.on('settings:drag-to', (_ev, dx: number, dy: number) => {
+    if (!settingsWin || settingsWin.isDestroyed() || !settingsDragOrigin || !settingsOpen) return
+    settingsWin.setBounds({
+      x: Math.round(settingsDragOrigin.x + dx),
+      y: Math.round(settingsDragOrigin.y + dy),
+      width: settingsDragOrigin.width,
+      height: settingsDragOrigin.height
+    })
+  })
+  ipcMain.on('settings:drag-end', () => {
+    settingsDragOrigin = null
+  })
   ipcMain.on('ui:close-panels', () => {
-    if (rightOpen) setPanelVisible('right', false)
-    if (leftOpen) setPanelVisible('left', false)
+    if (settingsOpen) setSettingsVisible(false)
+    if (rightOpen) setRightVisible(false)
   })
   ipcMain.on('ui:escape', () => {
     if (menuOpen) {
       closeContextMenu()
       return
     }
-    if (rightOpen || leftOpen) {
-      if (rightOpen) setPanelVisible('right', false)
-      if (leftOpen) setPanelVisible('left', false)
+    if (settingsOpen) {
+      setSettingsVisible(false)
+      return
+    }
+    if (rightOpen) {
+      setRightVisible(false)
       return
     }
     if (preFsBounds) {

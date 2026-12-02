@@ -27,19 +27,19 @@ export default function MainView() {
   const lastInBottom = useRef(false)
   const lastBottomPing = useRef(0)
 
-  // DOM Titlebar auto-hide / peek state
+  // Titlebar auto-hide / peek state synced across mainWin and rightPanelWin's top-36px overlay
   const titleInZoneRef = useRef(false)
   const titleHoveredRef = useRef(false)
   const titleDraggingRef = useRef(false)
+  const titleOverlayHoveredRef = useRef(false)
+  const titleOverlayDraggingRef = useRef(false)
   const titlePeekingRef = useRef(false)
   const titleHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const titlePeekTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const suppressTitleUntil = useRef(0)
   const hasMediaRef = useRef(state.hasMedia)
-  const panelsOpenRef = useRef(panelState.leftOpen || panelState.rightOpen)
   const prevFullscreen = useRef(state.fullscreen)
   hasMediaRef.current = state.hasMedia
-  panelsOpenRef.current = panelState.leftOpen || panelState.rightOpen
 
   // Menu-dismiss guard: clicking video to close an open context menu swallows double-click
   const menuOpenRef = useRef(false)
@@ -53,16 +53,17 @@ export default function MainView() {
     }
   }
 
-  const syncTitleVisible = (immediateHide = false): void => {
-    const holding =
-      !hasMediaRef.current ||
-      panelsOpenRef.current ||
-      titlePeekingRef.current ||
-      titleInZoneRef.current ||
-      titleHoveredRef.current ||
-      titleDraggingRef.current
+  const isHoldingTitle = (): boolean =>
+    !hasMediaRef.current ||
+    titlePeekingRef.current ||
+    titleInZoneRef.current ||
+    titleHoveredRef.current ||
+    titleDraggingRef.current ||
+    titleOverlayHoveredRef.current ||
+    titleOverlayDraggingRef.current
 
-    if (holding) {
+  const syncTitleVisible = (immediateHide = false): void => {
+    if (isHoldingTitle()) {
       clearTitleHide()
       setTitleVisible(true)
       return
@@ -77,17 +78,15 @@ export default function MainView() {
     if (!titleHideTimer.current) {
       titleHideTimer.current = setTimeout(() => {
         titleHideTimer.current = null
-        const stillHolding =
-          !hasMediaRef.current ||
-          panelsOpenRef.current ||
-          titlePeekingRef.current ||
-          titleInZoneRef.current ||
-          titleHoveredRef.current ||
-          titleDraggingRef.current
-        if (!stillHolding) setTitleVisible(false)
+        if (!isHoldingTitle()) setTitleVisible(false)
       }, TITLE_HIDE_MS)
     }
   }
+
+  // Keep rightPanelWin's top-36px titlebar overlay in exact lockstep with mainWin's TitleBar
+  useEffect(() => {
+    window.pf.syncTitleVisible(state.hasMedia && titleVisible)
+  }, [state.hasMedia, titleVisible])
 
   useEffect(() => window.pf.onOsd(setOsd), [])
   useEffect(() => {
@@ -101,6 +100,20 @@ export default function MainView() {
         syncTitleVisible(true)
       }, Math.max(200, durationMs || 1600))
     })
+  }, [])
+  useEffect(() => {
+    const u1 = window.pf.onTitleOverlayHover(hovered => {
+      titleOverlayHoveredRef.current = hovered
+      syncTitleVisible()
+    })
+    const u2 = window.pf.onTitleOverlayDrag(dragging => {
+      titleOverlayDraggingRef.current = dragging
+      syncTitleVisible()
+    })
+    return () => {
+      u1()
+      u2()
+    }
   }, [])
   useEffect(() => {
     return window.pf.onMenuState(open => {
@@ -136,8 +149,7 @@ export default function MainView() {
     if (
       state.fullscreen &&
       state.hasMedia &&
-      !panelState.leftOpen &&
-      !panelState.rightOpen &&
+      !panelState.settingsOpen &&
       !titleHoveredRef.current &&
       !titleDraggingRef.current
     ) {
@@ -150,11 +162,11 @@ export default function MainView() {
   }
 
   useEffect(() => {
-    if (!state.fullscreen || !state.hasMedia || panelState.leftOpen || panelState.rightOpen) {
+    if (!state.fullscreen || !state.hasMedia || panelState.settingsOpen) {
       setCursorHidden(false)
       if (cursorTimer.current) clearTimeout(cursorTimer.current)
     }
-  }, [state.fullscreen, state.hasMedia, panelState.leftOpen, panelState.rightOpen])
+  }, [state.fullscreen, state.hasMedia, panelState.settingsOpen])
 
   useEffect(() => {
     if (!state.hasMedia) {
@@ -166,11 +178,13 @@ export default function MainView() {
       titleInZoneRef.current = false
       titleHoveredRef.current = false
       titleDraggingRef.current = false
+      titleOverlayHoveredRef.current = false
+      titleOverlayDraggingRef.current = false
       lastInTop.current = false
       lastInBottom.current = false
     }
     syncTitleVisible()
-  }, [state.hasMedia, panelState.leftOpen, panelState.rightOpen])
+  }, [state.hasMedia])
 
   useEffect(() => {
     if (prevFullscreen.current === state.fullscreen) return
@@ -184,6 +198,8 @@ export default function MainView() {
     titleInZoneRef.current = false
     titleHoveredRef.current = false
     titleDraggingRef.current = false
+    titleOverlayHoveredRef.current = false
+    titleOverlayDraggingRef.current = false
     lastInTop.current = false
     lastInBottom.current = false
     syncTitleVisible(true)
@@ -335,7 +351,6 @@ export default function MainView() {
   return (
     <div
       className={`app${draggingFiles ? ' dragging' : ''}${cursorHidden ? ' cursor-hidden' : ''}`}
-      onWheel={onWheel}
       onDragEnter={onDragEnter}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -350,29 +365,30 @@ export default function MainView() {
           window.pf.oscPeek(false)
         }
       }}
-      onContextMenu={e => {
-        e.preventDefault()
-        if (state.hasMedia) window.pf.showContextMenu(e.screenX, e.screenY)
-      }}
     >
       <div
         className="video-surface"
+        onWheel={onWheel}
         onPointerMove={onCanvasPointerMove}
         onPointerDown={onCanvasPointerDown}
         onPointerUp={endCanvasDrag}
         onPointerCancel={endCanvasDrag}
         onDoubleClick={onCanvasDoubleClick}
+        onContextMenu={e => {
+          e.preventDefault()
+          window.pf.showContextMenu(e.screenX, e.screenY)
+        }}
       />
 
-      {!state.hasMedia && <EmptyState settingsOpen={panelState.leftOpen} />}
+      {!state.hasMedia && <EmptyState />}
 
-      {/* Always inside mainWin DOM: exact 36px height + native Win11 rounded corners preserved */}
       <TitleBar
         title={state.hasMedia ? state.title : 'Plain Frame'}
         fullscreen={state.fullscreen}
         maximized={state.maximized}
         playing={state.hasMedia}
         visible={!state.hasMedia || titleVisible}
+        withSidebar={state.hasMedia && panelState.rightOpen}
         onHoverChange={hovered => {
           titleHoveredRef.current = hovered
           if (hovered) {
@@ -394,11 +410,7 @@ export default function MainView() {
         }}
       />
 
-      <OsdOverlay
-        notice={osd}
-        titleVisible={!state.hasMedia || titleVisible}
-        leftInset={panelState.leftOpen ? panelState.panelWidth : 0}
-      />
+      <OsdOverlay notice={osd} titleVisible={!state.hasMedia || titleVisible} />
       <div className="drop-ring" />
     </div>
   )

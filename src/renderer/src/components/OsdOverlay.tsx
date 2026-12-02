@@ -2,12 +2,10 @@ import type { OsdNotice } from '@shared/types'
 
 export default function OsdOverlay({
   notice,
-  titleVisible = false,
-  leftInset = 0
+  titleVisible = false
 }: {
   notice: OsdNotice | null
   titleVisible?: boolean
-  leftInset?: number
 }) {
   if (!notice) return null
 
@@ -40,10 +38,7 @@ export default function OsdOverlay({
   if (!label) return null
 
   return (
-    <div
-      className={`osd-wrap${titleVisible ? ' below-title' : ''}`}
-      style={leftInset > 0 ? { left: leftInset + 16 } : undefined}
-    >
+    <div className={`osd-wrap${titleVisible ? ' below-title' : ''}`}>
       <div className="osd-badge">{label}</div>
     </div>
   )

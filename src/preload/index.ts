@@ -1,13 +1,14 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
-  LeftPanelTab,
   OsdNotice,
   PanelSyncState,
   PlayerState,
   RepeatMode,
   RightPanelTab,
   Settings,
-  TimeTick
+  SettingsTab,
+  TimeTick,
+  UpdateCheckResult
 } from '@shared/types'
 
 function on<T>(channel: string, cb: (data: T) => void): () => void {
@@ -84,12 +85,23 @@ const api = {
   resizeGripTo: (dx: number, dy: number): void => ipcRenderer.send('win:resize-to', dx, dy),
   resizeGripEnd: (): void => ipcRenderer.send('win:resize-end'),
 
-  togglePanel: (side: 'right' | 'left', tab?: RightPanelTab | LeftPanelTab): void =>
-    ipcRenderer.send('ui:toggle-panel', side, tab),
+  toggleRightPanel: (tab?: RightPanelTab): void => ipcRenderer.send('ui:toggle-right', tab),
   setRightTab: (tab: RightPanelTab): void => ipcRenderer.send('ui:right-tab', tab),
-  setLeftTab: (tab: LeftPanelTab): void => ipcRenderer.send('ui:left-tab', tab),
+  toggleSettings: (tab?: SettingsTab): void => ipcRenderer.send('ui:toggle-settings', tab),
+  closeSettings: (): void => ipcRenderer.send('ui:close-settings'),
+  setSettingsTab: (tab: SettingsTab): void => ipcRenderer.send('ui:settings-tab', tab),
+  settingsDragStart: (): void => ipcRenderer.send('settings:drag-start'),
+  settingsDragTo: (dx: number, dy: number): void => ipcRenderer.send('settings:drag-to', dx, dy),
+  settingsDragEnd: (): void => ipcRenderer.send('settings:drag-end'),
   closePanels: (): void => ipcRenderer.send('ui:close-panels'),
   handleEscape: (): void => ipcRenderer.send('ui:escape'),
+
+  syncTitleVisible: (visible: boolean): void => ipcRenderer.send('ui:title-visible', visible),
+  onTitleVisible: (cb: (visible: boolean) => void) => on('ui:title-visible', cb),
+  titleOverlayHover: (hovered: boolean): void => ipcRenderer.send('ui:title-overlay-hover', hovered),
+  onTitleOverlayHover: (cb: (hovered: boolean) => void) => on('ui:title-overlay-hover', cb),
+  titleOverlayDrag: (dragging: boolean): void => ipcRenderer.send('ui:title-overlay-drag', dragging),
+  onTitleOverlayDrag: (cb: (dragging: boolean) => void) => on('ui:title-overlay-drag', cb),
 
   showContextMenu: (screenX: number, screenY: number): void =>
     ipcRenderer.send('menu:show', screenX, screenY),
@@ -114,7 +126,13 @@ const api = {
   setSetting: <K extends keyof Settings>(key: K, value: Settings[K]): Promise<Settings> =>
     ipcRenderer.invoke('settings:set', key, value),
   onSettingsChanged: (cb: (s: Settings) => void) => on('settings:changed', cb),
+  getDefaultScreenshotDir: (): Promise<string> => ipcRenderer.invoke('settings:default-screenshot-dir'),
+  chooseScreenshotDir: (): Promise<string | null> => ipcRenderer.invoke('settings:choose-screenshot-dir'),
+  openScreenshotDir: (): void => ipcRenderer.send('settings:open-screenshot-dir'),
   getSystemLocale: (): Promise<string> => ipcRenderer.invoke('app:locale'),
+  getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
+  checkUpdate: (): Promise<UpdateCheckResult> => ipcRenderer.invoke('app:check-update'),
+  openExternal: (url: string): void => ipcRenderer.send('app:open-external', url),
 
   getPanelState: (): Promise<PanelSyncState> => ipcRenderer.invoke('ui:panel-state-get'),
   onPanelState: (cb: (s: PanelSyncState) => void) => on('ui:panel-state', cb),

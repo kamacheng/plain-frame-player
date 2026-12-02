@@ -32,10 +32,9 @@ export function usePlayerState(subscribeTicks = false): PlayerState {
 export function usePanelState(): PanelSyncState {
   const [panelState, setPanelState] = useState<PanelSyncState>({
     rightOpen: false,
-    leftOpen: false,
-    rightTab: 'tracks',
-    leftTab: 'settings',
-    panelWidth: 326
+    rightTab: 'playlist',
+    settingsOpen: false,
+    settingsTab: 'settings'
   })
   useEffect(() => {
     void window.pf.getPanelState().then(setPanelState)

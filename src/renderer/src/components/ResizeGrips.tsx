@@ -1,32 +1,51 @@
-import type { PointerEvent as ReactPointerEvent } from 'react'
+import { useRef, type PointerEvent as ReactPointerEvent } from 'react'
 
-type Edge = 'e' | 'w' | 's' | 'se' | 'sw'
+type Edge = 'e' | 's' | 'se'
 
 export default function ResizeGrips({ edges }: { edges: Edge[] }) {
-  const start = (edge: Edge) => (e: ReactPointerEvent<HTMLDivElement>): void => {
-    if (e.button !== 0) return
-    e.preventDefault()
-    e.stopPropagation()
-    const startX = e.screenX
-    const startY = e.screenY
-    window.pf.resizeGripStart(edge)
+  const active = useRef<{ edge: Edge; x: number; y: number } | null>(null)
 
-    const onMove = (ev: PointerEvent): void => {
-      window.pf.resizeGripTo(ev.screenX - startX, ev.screenY - startY)
+  const down = (edge: Edge) => (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    active.current = { edge, x: e.screenX, y: e.screenY }
+    window.pf.resizeGripStart(edge)
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      /* ignore */
     }
-    const onUp = (): void => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.pf.resizeGripEnd()
+  }
+
+  const move = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!active.current) return
+    window.pf.resizeGripTo(e.screenX - active.current.x, e.screenY - active.current.y)
+  }
+
+  const up = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!active.current) return
+    active.current = null
+    window.pf.resizeGripEnd()
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      }
+    } catch {
+      /* ignore */
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
   }
 
   return (
     <>
       {edges.map(edge => (
-        <div key={edge} className={`resize-grip resize-${edge}`} onPointerDown={start(edge)} />
+        <div
+          key={edge}
+          className={`resize-grip resize-${edge}`}
+          onPointerDown={down(edge)}
+          onPointerMove={move}
+          onPointerUp={up}
+          onPointerCancel={up}
+        />
       ))}
     </>
   )

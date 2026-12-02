@@ -9,12 +9,12 @@ import { useT } from '../useT'
 interface Props {
   state: PlayerState
   rightOpen: boolean
-  leftOpen: boolean
+  settingsOpen: boolean
 }
 
 const SCRUB_THROTTLE_MS = 50
 
-export default function Controls({ state, rightOpen, leftOpen }: Props) {
+export default function Controls({ state, rightOpen, settingsOpen }: Props) {
   const t = useT()
   const [timeFormat, setTimeFormat] = useState<TimeFormat>('time')
   const [volShow, setVolShow] = useState(false)
@@ -199,14 +199,20 @@ export default function Controls({ state, rightOpen, leftOpen }: Props) {
           <button
             className="ib"
             disabled={!canPrev}
-            onClick={() => window.pf.prevTrack()}
+            onClick={e => {
+              e.currentTarget.blur()
+              window.pf.prevTrack()
+            }}
             title={t('osc.prev')}
           >
             <IcPrev />
           </button>
           <button
             className="ib play"
-            onClick={() => window.pf.togglePause()}
+            onClick={e => {
+              e.currentTarget.blur()
+              window.pf.togglePause()
+            }}
             title={state.pause ? t('osc.play') : t('osc.pause')}
           >
             {state.pause ? <IcPlay /> : <IcPause />}
@@ -214,7 +220,10 @@ export default function Controls({ state, rightOpen, leftOpen }: Props) {
           <button
             className="ib"
             disabled={!canNext}
-            onClick={() => window.pf.nextTrack()}
+            onClick={e => {
+              e.currentTarget.blur()
+              window.pf.nextTrack()
+            }}
             title={t('osc.next')}
           >
             <IcNext />
@@ -223,17 +232,23 @@ export default function Controls({ state, rightOpen, leftOpen }: Props) {
 
         <div className="grp right">
           <button
-            className={`ib s${leftOpen ? ' on' : ''}`}
+            className={`ib s${settingsOpen ? ' on' : ''}`}
             title={t('osc.settings')}
-            onClick={() => window.pf.togglePanel('left')}
+            onClick={e => {
+              e.currentTarget.blur()
+              window.pf.toggleSettings()
+            }}
           >
             <IcGear />
-            {leftOpen && <span className="ib-dot" />}
+            {settingsOpen && <span className="ib-dot" />}
           </button>
           <button
             className={`ib s${rightOpen ? ' on' : ''}`}
             title={t('osc.panel')}
-            onClick={() => window.pf.togglePanel('right')}
+            onClick={e => {
+              e.currentTarget.blur()
+              window.pf.toggleRightPanel()
+            }}
           >
             <IcList />
             {rightOpen && <span className="ib-dot" />}

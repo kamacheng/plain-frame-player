@@ -2,12 +2,13 @@ export type HwdecMode = 'auto' | 'auto-copy' | 'no'
 export type UiLanguage = 'system' | 'zh-CN' | 'en'
 export type RepeatMode = 'off' | 'all' | 'one'
 export type TimeFormat = 'time' | 'timecode' | 'frame'
-export type LeftPanelTab = 'settings' | 'shortcuts'
+export type SettingsTab = 'settings' | 'shortcuts' | 'about'
 export type RightPanelTab = 'tracks' | 'playlist'
 
 export interface Settings {
   frostStrength: number
   longPressSpeed: number
+  screenshotDir: string
   hwdec: HwdecMode
   scanFolder: boolean
   resumePlayback: boolean
@@ -21,6 +22,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   frostStrength: 50,
   longPressSpeed: 3,
+  screenshotDir: '',
   hwdec: 'auto',
   scanFolder: true,
   resumePlayback: true,
@@ -29,6 +31,13 @@ export const DEFAULT_SETTINGS: Settings = {
   prefSubLang: '',
   uiLanguage: 'system',
   alwaysOnTop: false
+}
+
+export interface UpdateCheckResult {
+  status: 'latest' | 'available' | 'error'
+  currentVersion: string
+  latestVersion?: string
+  url?: string
 }
 
 export interface TrackInfo {
@@ -124,10 +133,9 @@ export const INITIAL_PLAYER_STATE: PlayerState = {
 
 export interface PanelSyncState {
   rightOpen: boolean
-  leftOpen: boolean
   rightTab: RightPanelTab
-  leftTab: LeftPanelTab
-  panelWidth: number
+  settingsOpen: boolean
+  settingsTab: SettingsTab
 }
 
 export interface OsdNotice {

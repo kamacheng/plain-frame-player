@@ -59,10 +59,25 @@ export function useShortcuts({ state, onPlaylistDelete, onPlaylistArrow }: Short
       if (isEditable(e.target)) return
       const st = stateRef.current
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
-        e.preventDefault()
-        void window.pf.openFileDialog()
-        return
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        const lower = e.key.toLowerCase()
+        if (lower === 'o') {
+          e.preventDefault()
+          void window.pf.openFileDialog()
+          return
+        }
+        if (lower === 's') {
+          if (st.hasMedia) {
+            e.preventDefault()
+            if (!e.repeat) window.pf.screenshot()
+          }
+          return
+        }
+        if (e.key === ',') {
+          e.preventDefault()
+          if (!e.repeat) window.pf.toggleSettings('settings')
+          return
+        }
       }
 
       if (e.key === 'Delete' && deleteRef.current) {
@@ -78,10 +93,10 @@ export function useShortcuts({ state, onPlaylistDelete, onPlaylistArrow }: Short
 
       if (e.ctrlKey || e.metaKey || e.altKey) return
 
-      // F1: open / toggle centralized Shortcuts tab inside left drawer
+      // F1: open / toggle centralized Shortcuts tab inside independent Settings window
       if (e.key === 'F1') {
         e.preventDefault()
-        window.pf.togglePanel('left', 'shortcuts')
+        window.pf.toggleSettings('shortcuts')
         return
       }
 
@@ -111,8 +126,6 @@ export function useShortcuts({ state, onPlaylistDelete, onPlaylistArrow }: Short
 
       switch (e.key) {
         case ' ':
-        case 'k':
-        case 'K':
           if (st.hasMedia) {
             e.preventDefault()
             // Blur focused buttons/sliders so Space never double-fires a control
@@ -157,13 +170,6 @@ export function useShortcuts({ state, onPlaylistDelete, onPlaylistArrow }: Short
           if (st.hasMedia) {
             e.preventDefault()
             window.pf.frameBackStep()
-          }
-          break
-        case 's':
-        case 'S':
-          if (st.hasMedia) {
-            e.preventDefault()
-            window.pf.screenshot()
           }
           break
         case 'PageDown':

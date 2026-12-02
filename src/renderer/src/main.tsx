@@ -4,7 +4,8 @@ import './useT'
 import './styles.css'
 import MainView from './views/MainView'
 import OscView from './views/OscView'
-import PanelView from './views/PanelView'
+import RightPanelView from './views/RightPanelView'
+import SettingsView from './views/SettingsView'
 import MenuView from './views/MenuView'
 
 const params = new URLSearchParams(window.location.search)
@@ -15,9 +16,9 @@ function Root() {
     case 'osc':
       return <OscView />
     case 'right':
-      return <PanelView side="right" />
-    case 'left':
-      return <PanelView side="left" />
+      return <RightPanelView />
+    case 'settings':
+      return <SettingsView />
     case 'menu':
       return <MenuView />
     default:

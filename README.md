@@ -1,24 +1,57 @@
 # Plain Frame
 
-专为 Windows 11 打造的极简黑白银灰毛玻璃本地影音播放器，基于 **mpv** (`gpu-next`) 与 **Win11 原生 Acrylic 材质**。
+A minimal monochrome frosted-glass local media player for Windows 11, powered by **mpv** (`gpu-next`) and native **Windows 11 Acrylic**.
 
-## 特性
+![Plain Frame Playback](docs/screenshots/playback.jpg)
 
-- **极简黑白银灰统一毛玻璃**：顶栏、左右侧栏与悬浮胶囊共用同一套 Win11 亚克力材质与可调磨砂强度，高对比暗槽控件在亮/暗画面均清晰易读。
-- **纯粹画框体验**：非最大化/全屏模式打开视频默认自动贴合原生画面比例（上下左右零黑边）；顶部热区滑出同色标题栏，画面任意处按住拖动移动窗口。
-- **固定黄金比例悬浮胶囊（520×84）**：底部独立热区唤出、移出 0.35s / 静止 1.0s 速隐；`|◄ ❚❚ ►|` 上下集播控、竖条播放头、60fps 跟手拖拽与悬停实时缩略图预览。
-- **高效本地播控**：
-  - 短按 `←` / `→` 快退/快进 5 秒（暂停态自动逐帧进退），长按 `←` / `→` 触发自定义倍率临时倍速快退/快进（串行防积压，松手零惯性恢复）；
-  - `,` / `.` 随时精准单帧步退/步进；
-  - 静默断点续播，无播放历史残留；
-  - 左侧抽屉支持 `设置 | 快捷键` 双 Tab（按 `F1` 直达），播放界面无常驻快捷键杂音。
-- **右侧抽屉**：音轨/字幕切换与微调；自然数字排序同文件夹自动播放列表，按 `F4` 毫秒级显隐视频时长，`Del` 移出列表，`Shift+Del` 自动释放文件锁后直接移入 Windows 回收站。
+## Download
 
-## 快速开始
+Grab the latest Windows 11 installer or portable build from [GitHub Releases](https://github.com/kamacheng/plain-frame-player/releases/latest).
+
+## Interface
+
+| Home | Settings | Shortcuts |
+| :---: | :---: | :---: |
+| ![Home Screen](docs/screenshots/home.png) | ![Settings Modal](docs/screenshots/settings.jpg) | ![Shortcuts Reference](docs/screenshots/shortcuts.jpg) |
+
+## Highlights
+
+- **Monochrome Smoked-Acrylic UI**: Unified Windows 11 Acrylic glass across the home screen, floating playback capsule, full-height right sidebar, movable settings window, and context menu, with adjustable glass transparency.
+- **Borderless Auto-Fit Frame**: Automatically snaps windowed playback to the video's native aspect ratio with zero black bars. Drag anywhere on the video to move, double-click for fullscreen, and reveal the titlebar or floating controls via top/bottom hotzones.
+- **Fast Local Playback**: Tap `←` / `→` to seek ±5s (or step frames when paused), hold `←` / `→` for temporary speed scrubbing, step single frames anytime with `,` / `.`, take PNG screenshots with `Ctrl+S` (auto-copied to clipboard with configurable folder), and resume silently without keeping visible history.
+- **Right Media Sidebar**: Auto-queued natural-sorted folder playlist with on-demand durations (`F4`), repeat/shuffle controls, Recycle Bin deletion (`Shift+Del`), and audio/subtitle switching with delay, position, scale, and brightness adjustments.
+- **Fixed Movable Settings Modal**: Compact `512 × 416` floating window (`Settings | Shortcuts | About`) that can be dragged outside the player window, plus built-in GitHub Releases update checking.
+
+## Key Shortcuts
+
+| Action | Shortcut |
+| :--- | :--- |
+| Play / Pause | `Space` |
+| Seek −5s / +5s (or frame step when paused) | `←` / `→` |
+| Hold speed scrub | Hold `←` / `→` |
+| Frame step back / forward | `,` / `.` |
+| Previous / Next item | `PgUp` / `PgDn` |
+| Volume ±5% / Mute | `↑` `↓` / `M` |
+| Fullscreen / Always on Top | `F` / `T` |
+| Screenshot (save & copy) | `Ctrl+S` |
+| Open File / Settings / Shortcuts | `Ctrl+O` / `Ctrl+,` / `F1` |
+| Toggle durations / Remove / Move to Recycle Bin | `F4` / `Del` / `Shift+Del` |
+| Close overlay or exit fullscreen | `Esc` |
+
+## Stack & Requirements
+
+- **OS**: Windows 11 (x64)
+- **Built with**: Electron 33 · React 19 · TypeScript · electron-vite · mpv (`gpu-next`) · koffi · electron-builder (NSIS)
+
+## Quick Start
 
 ```bash
-npm install      # 安装依赖
-npm run setup    # 自动下载预编译 Windows mpv.exe
-npm run dev      # 启动开发预览
-npm run dist     # 构建 Windows NSIS 安装包 (dist/)
+npm install      # Install dependencies
+npm run setup    # Download prebuilt Windows mpv.exe
+npm run dev      # Run in development mode
+npm run dist     # Build Windows installer & portable app (dist/)
 ```
+
+## License
+
+MIT

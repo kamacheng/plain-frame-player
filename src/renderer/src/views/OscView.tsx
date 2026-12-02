@@ -36,7 +36,7 @@ export default function OscView() {
       <Controls
         state={state}
         rightOpen={panelState.rightOpen}
-        leftOpen={panelState.leftOpen}
+        settingsOpen={panelState.settingsOpen}
       />
     </div>
   )
