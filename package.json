@@ -1,0 +1,36 @@
+{
+  "name": "plain-frame",
+  "productName": "Plain Frame",
+  "version": "0.1.1",
+  "description": "Minimal monochrome frosted-glass local media player for Windows 11 powered by mpv",
+  "author": "Plain Frame",
+  "main": "out/main/index.js",
+  "license": "MIT",
+  "scripts": {
+    "setup": "node scripts/download-mpv.mjs",
+    "icons": "node scripts/generate-icons.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "dist": "npm run icons && electron-vite build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "koffi": "^3.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "7zip-min": "^2.1.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "rcedit": "^5.0.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.0"
+  }
+}
