@@ -40,4 +40,20 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+
+  <!-- Work around WinAppSDK unpackaged dotnet publish omitting compiled .xbf & project .pri -->
+  <Target Name="IncludeWinUiArtifactsInPublish" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_WinUiXbf Include="$(OutDir)**\*.xbf" />
+      <_WinUiPri Include="$(OutDir)$(AssemblyName).pri" Condition="Exists('$(OutDir)$(AssemblyName).pri')" />
+      <ResolvedFileToPublish Include="@(_WinUiXbf)">
+        <RelativePath>%(RecursiveDir)%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="@(_WinUiPri)">
+        <RelativePath>%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
 </Project>

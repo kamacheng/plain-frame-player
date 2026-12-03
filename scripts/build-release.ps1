@@ -1,6 +1,7 @@
 # Builds self-contained Windows 11 x64 portable ZIP and NSIS Setup installer into dist/
 param(
-    [switch]$NoRestore
+    [switch]$NoRestore,
+    [switch]$SkipInstaller
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +50,15 @@ Write-Host '-> Running dotnet publish...'
 & dotnet @PublishArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
+# Verify critical WinUI 3 & libmpv runtime artifacts are present in publish output
+$RequiredFiles = @('PlainFrame.exe', 'App.xbf', 'Views\MainWindow.xbf', 'PlainFrame.pri', 'libmpv-2.dll', 'icon.ico')
+foreach ($rel in $RequiredFiles) {
+    $full = Join-Path $PublishDir $rel
+    if (-not (Test-Path $full)) {
+        throw "Publish verification failed: missing required runtime file '$rel' in $PublishDir"
+    }
+}
+
 # 2. Trim debug symbols & unused satellite locale folders (keep en-US & zh-CN)
 Write-Host '-> Trimming symbols & extra locale folders...'
 Get-ChildItem -Path $PublishDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -74,6 +84,13 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.CompressionLevel]::Optimal,
     $true
 )
+
+if ($SkipInstaller) {
+    Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+    $ZipSize = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 1)
+    Write-Host "OK: Portable ZIP ready: $ZipPath ($ZipSize MB)" -ForegroundColor Green
+    exit 0
+}
 
 # 4. Build NSIS Setup Installer
 $NsisCandidates = @(
