@@ -1,8 +1,10 @@
-node_modules/
-out/
+PlainFrame/bin/
+PlainFrame/obj/
+PlainFrame/libs/
 dist/
-resources/mpv/
-*.tsbuildinfo
+.vs/
+*.user
+*.suo
 *.log
 .DS_Store
 Thumbs.db

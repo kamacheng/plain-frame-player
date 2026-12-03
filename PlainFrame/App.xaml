@@ -1,0 +1,38 @@
+<Application
+    x:Class="PlainFrame.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    RequestedTheme="Dark">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- Strictly monochrome frosted obsidian/white theme overrides (zero system accent color bleed) -->
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#F0FFFFFF" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#D8FFFFFF" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#B8FFFFFF" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#FF111113" />
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#ECFFFFFF" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="SliderTrackFill" Color="#32FFFFFF" />
+            <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#44FFFFFF" />
+            <SolidColorBrush x:Key="SliderTrackFillPressed" Color="#48FFFFFF" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#F0FFFFFF" />
+            <SolidColorBrush x:Key="SliderThumbBorderBrush" Color="#40000000" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#F0FFFFFF" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorPointerOverBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="ListViewItemSelectionIndicatorPressedBrush" Color="#D8FFFFFF" />
+            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#1EFFFFFF" />
+            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#14FFFFFF" />
+            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#28FFFFFF" />
+            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#1EFFFFFF" />
+            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#D8FFFFFF" />
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

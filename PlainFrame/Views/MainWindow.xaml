@@ -1,0 +1,1290 @@
+<Window
+    x:Class="PlainFrame.Views.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Plain Frame">
+
+    <Grid
+        x:Name="RootGrid"
+        Background="Transparent"
+        AllowDrop="True"
+        DragEnter="RootGrid_DragEnter"
+        DragOver="RootGrid_DragOver"
+        DragLeave="RootGrid_DragLeave"
+        Drop="RootGrid_Drop"
+        SizeChanged="RootGrid_SizeChanged"
+        LayoutUpdated="RootGrid_LayoutUpdated"
+        Loaded="RootGrid_Loaded"
+        PreviewKeyDown="RootGrid_PreviewKeyDown"
+        PreviewKeyUp="RootGrid_PreviewKeyUp"
+        PointerExited="RootGrid_PointerExited">
+
+        <Grid.Resources>
+            <!-- Optical machined-glass top specular border gradient -->
+            <LinearGradientBrush x:Key="GlassSpecularBorder" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#44FFFFFF" Offset="0" />
+                <GradientStop Color="#22FFFFFF" Offset="0.35" />
+                <GradientStop Color="#14FFFFFF" Offset="1" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="GlassSidebarBorder" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#2EFFFFFF" Offset="0" />
+                <GradientStop Color="#1AFFFFFF" Offset="1" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="GlassFloatingBorder" StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#4CFFFFFF" Offset="0" />
+                <GradientStop Color="#2AFFFFFF" Offset="0.4" />
+                <GradientStop Color="#18FFFFFF" Offset="1" />
+            </LinearGradientBrush>
+        </Grid.Resources>
+
+        <!-- ================================================================
+             LAYER A: UnderFloatingLayer (clipped at 120fps via Win2D Exclude
+             whenever SettingsCard or ContextMenu is visible -> ZERO bleed!)
+             ================================================================ -->
+        <Grid x:Name="UnderFloatingLayer" Background="Transparent">
+
+            <!-- 1. Interactive Video Canvas -->
+            <Grid
+                x:Name="VideoCanvas"
+                Background="Transparent"
+                PointerPressed="VideoCanvas_PointerPressed"
+                PointerMoved="VideoCanvas_PointerMoved"
+                PointerReleased="VideoCanvas_PointerReleased"
+                PointerCanceled="VideoCanvas_PointerReleased"
+                DoubleTapped="VideoCanvas_DoubleTapped"
+                PointerWheelChanged="VideoCanvas_PointerWheelChanged"
+                RightTapped="VideoCanvas_RightTapped" />
+
+            <!-- 2. Home Empty State (Ambient glow + Folded Titanium Ribbon Emblem + Open File) -->
+            <StackPanel
+                x:Name="EmptyStatePanel"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Spacing="20"
+                RightTapped="VideoCanvas_RightTapped">
+                <StackPanel Spacing="14" HorizontalAlignment="Center">
+                    <Grid Width="136" Height="116" HorizontalAlignment="Center">
+                        <!-- Whisper-quiet ambient luminance halo behind emblem -->
+                        <Ellipse Width="124" Height="124" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                            <Ellipse.Fill>
+                                <RadialGradientBrush Center="0.5,0.5" RadiusX="0.5" RadiusY="0.5">
+                                    <GradientStop Color="#16FFFFFF" Offset="0" />
+                                    <GradientStop Color="#06FFFFFF" Offset="0.55" />
+                                    <GradientStop Color="#00FFFFFF" Offset="1" />
+                                </RadialGradientBrush>
+                            </Ellipse.Fill>
+                        </Ellipse>
+
+                        <Viewbox Width="92" Height="92" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas Width="128" Height="128">
+                                <Path Data="M36,30 C36,21 46,18 53,23 L53,105 C46,110 36,107 36,98 Z">
+                                    <Path.Fill>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#FF72727C" Offset="0" />
+                                            <GradientStop Color="#FFA8A8B2" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Path.Fill>
+                                </Path>
+                                <Path Data="M38,100 C43,107 51,108 58,103 L101,76 C108,71 107,60 99,59 L46,89 Z">
+                                    <Path.Fill>
+                                        <LinearGradientBrush StartPoint="0,1" EndPoint="1,0">
+                                            <GradientStop Color="#FFDADBE2" Offset="0" />
+                                            <GradientStop Color="#FF888894" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Path.Fill>
+                                </Path>
+                                <Path Data="M38,28 C43,21 51,20 58,25 L101,52 C109,57 109,69 100,74 L88,66 L47,39 Z">
+                                    <Path.Fill>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.6">
+                                            <GradientStop Color="#FFFFFFFF" Offset="0" />
+                                            <GradientStop Color="#FFC6C6D0" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Path.Fill>
+                                </Path>
+                            </Canvas>
+                        </Viewbox>
+                    </Grid>
+
+                    <TextBlock
+                        Text="PLAIN FRAME"
+                        FontSize="19"
+                        FontWeight="Light"
+                        CharacterSpacing="260"
+                        Foreground="#EEFFFFFF"
+                        HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <StackPanel Spacing="12" HorizontalAlignment="Center">
+                    <Button
+                        x:Name="HomeOpenBtn"
+                        Click="OpenFileBtn_Click"
+                        HorizontalAlignment="Center"
+                        Padding="24,9"
+                        CornerRadius="8"
+                        Background="#1AFFFFFF"
+                        BorderBrush="{StaticResource GlassSpecularBorder}"
+                        BorderThickness="1"
+                        Foreground="#F5FFFFFF"
+                        RenderTransformOrigin="0.5,0.5">
+                        <Button.RenderTransform>
+                            <ScaleTransform />
+                        </Button.RenderTransform>
+                        <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                            <Viewbox Width="15" Height="15">
+                                <Canvas Width="24" Height="24">
+                                    <Path
+                                        Data="M12,15 V4 M8,8 L12,4 L16,8 M4,15 V18 A2,2 0 0,0 6,20 H18 A2,2 0 0,0 20,18 V15"
+                                        Stroke="#ECFFFFFF"
+                                        StrokeThickness="1.8"
+                                        StrokeStartLineCap="Round"
+                                        StrokeEndLineCap="Round"
+                                        StrokeLineJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                            <TextBlock x:Name="HomeOpenText" Text="打开文件" FontSize="13" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <TextBlock
+                        x:Name="EmptyHintText"
+                        Text="拖放本地视频至此，或按 Ctrl+O 打开"
+                        FontSize="11.5"
+                        Foreground="#56FFFFFF"
+                        HorizontalAlignment="Center"
+                        IsHitTestVisible="False" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- 3. Floating Bottom Acrylic OSC Capsule (synced 120fps fade + rise with MaskedAcrylicBackdrop) -->
+            <Grid
+                x:Name="OscHost"
+                VerticalAlignment="Bottom"
+                HorizontalAlignment="Stretch"
+                Margin="0,0,0,32"
+                Visibility="Collapsed">
+                <!-- Animated container for floating OSC capsule -->
+                <Border
+                    x:Name="OscOuterShadow"
+                    HorizontalAlignment="Center"
+                    Opacity="0">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="OscCapsuleTranslate" Y="8" />
+                    </Border.RenderTransform>
+
+                    <Border
+                        x:Name="OscCapsule"
+                        Width="520"
+                        Height="84"
+                        CornerRadius="12"
+                        Background="#0B000000"
+                        BorderBrush="{StaticResource GlassSpecularBorder}"
+                        BorderThickness="1"
+                        Padding="18,9,18,10"
+                        PointerEntered="OscCapsule_PointerEntered"
+                        PointerExited="OscCapsule_PointerExited">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="26" />
+                            </Grid.RowDefinitions>
+
+                            <!-- Row 1: Strict 3-column symmetry — Volume | Prev · Play · Next | Settings · Panel -->
+                            <Grid Grid.Row="0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Left: Mute + Sleek Volume Bar + Tabular Numeric Readout -->
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                    <Button
+                                        x:Name="MuteBtn"
+                                        Click="MuteBtn_Click"
+                                        Width="30"
+                                        Height="30"
+                                        Padding="0"
+                                        CornerRadius="7"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        RenderTransformOrigin="0.5,0.5"
+                                        PointerPressed="MicroBtn_PointerPressed"
+                                        PointerReleased="MicroBtn_PointerReleased"
+                                        PointerExited="MicroBtn_PointerReleased"
+                                        ToolTipService.ToolTip="静音">
+                                        <Button.RenderTransform>
+                                            <ScaleTransform />
+                                        </Button.RenderTransform>
+                                        <Viewbox Width="18" Height="18">
+                                            <Canvas Width="24" Height="24">
+                                                <Path Data="M4,9 H8 L13,5 V19 L8,15 H4 Z" Fill="#DCFFFFFF" />
+                                                <Path x:Name="VolWave1" Data="M15.6,8.5 Q17.6,12 15.6,15.5" Stroke="#DCFFFFFF" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                <Path x:Name="VolWave2" Data="M18.1,6 Q21.2,12 18.1,18" Stroke="#DCFFFFFF" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                                <Path x:Name="VolMuteX" Data="M16.5,9 L21.5,15 M21.5,9 L16.5,15" Stroke="#DCFFFFFF" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed" />
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Button>
+
+                                    <Grid
+                                        x:Name="VolumeWrap"
+                                        Width="76"
+                                        Height="24"
+                                        Background="Transparent"
+                                        VerticalAlignment="Center"
+                                        PointerEntered="VolumeWrap_PointerEntered"
+                                        PointerExited="VolumeWrap_PointerExited"
+                                        PointerPressed="VolumeWrap_PointerPressed"
+                                        PointerMoved="VolumeWrap_PointerMoved"
+                                        PointerReleased="VolumeWrap_PointerReleased"
+                                        PointerCanceled="VolumeWrap_PointerReleased">
+                                        <Border x:Name="VolumeTrack" Height="3" CornerRadius="1.5" Background="#34FFFFFF" VerticalAlignment="Center" />
+                                        <Border x:Name="VolumeFill" Height="3" CornerRadius="1.5" Background="#ECFFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" Width="76" />
+                                        <Ellipse x:Name="VolumeThumb" Width="10" Height="10" Fill="#FFFFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="66,0,0,0" RenderTransformOrigin="0.5,0.5">
+                                            <Ellipse.RenderTransform>
+                                                <ScaleTransform x:Name="VolumeThumbScale" ScaleX="0.9" ScaleY="0.9" />
+                                            </Ellipse.RenderTransform>
+                                        </Ellipse>
+                                    </Grid>
+
+                                    <TextBlock
+                                        x:Name="VolNumText"
+                                        Text="100"
+                                        FontSize="11"
+                                        Typography.NumeralAlignment="Tabular"
+                                        Foreground="#B0FFFFFF"
+                                        VerticalAlignment="Center"
+                                        Opacity="0" />
+                                </StackPanel>
+
+                                <!-- Center: Prev · Play/Pause · Next -->
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <Button
+                                        x:Name="PrevBtn"
+                                        Click="PrevBtn_Click"
+                                        Width="34"
+                                        Height="34"
+                                        Padding="0"
+                                        CornerRadius="8"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        RenderTransformOrigin="0.5,0.5"
+                                        PointerPressed="MicroBtn_PointerPressed"
+                                        PointerReleased="MicroBtn_PointerReleased"
+                                        PointerExited="MicroBtn_PointerReleased"
+                                        ToolTipService.ToolTip="上一集">
+                                        <Button.RenderTransform>
+                                            <ScaleTransform />
+                                        </Button.RenderTransform>
+                                        <Viewbox Width="18" Height="18">
+                                            <Canvas Width="24" Height="24">
+                                                <Rectangle Canvas.Left="4.5" Canvas.Top="5.5" Width="2.5" Height="13" RadiusX="0.8" RadiusY="0.8" Fill="#DCFFFFFF" />
+                                                <Path Data="M18.5,5.8 L8.5,12 L18.5,18.2 Z" Fill="#DCFFFFFF" />
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Button>
+
+                                    <Button
+                                        x:Name="PlayPauseBtn"
+                                        Click="PlayPauseBtn_Click"
+                                        Width="42"
+                                        Height="38"
+                                        Padding="0"
+                                        CornerRadius="10"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        RenderTransformOrigin="0.5,0.5"
+                                        PointerPressed="MicroBtn_PointerPressed"
+                                        PointerReleased="MicroBtn_PointerReleased"
+                                        PointerExited="MicroBtn_PointerReleased"
+                                        ToolTipService.ToolTip="暂停">
+                                        <Button.RenderTransform>
+                                            <ScaleTransform />
+                                        </Button.RenderTransform>
+                                        <Viewbox Width="28" Height="28">
+                                            <Canvas Width="24" Height="24">
+                                                <Path x:Name="PlayGlyph" Data="M7,4.5 L20,12 L7,19.5 Z" Fill="#FFFFFFFF" Visibility="Collapsed" />
+                                                <Canvas x:Name="PauseGlyph">
+                                                    <Rectangle Canvas.Left="5.5" Canvas.Top="4.5" Width="4.8" Height="15" RadiusX="1" RadiusY="1" Fill="#FFFFFFFF" />
+                                                    <Rectangle Canvas.Left="13.7" Canvas.Top="4.5" Width="4.8" Height="15" RadiusX="1" RadiusY="1" Fill="#FFFFFFFF" />
+                                                </Canvas>
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Button>
+
+                                    <Button
+                                        x:Name="NextBtn"
+                                        Click="NextBtn_Click"
+                                        Width="34"
+                                        Height="34"
+                                        Padding="0"
+                                        CornerRadius="8"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        RenderTransformOrigin="0.5,0.5"
+                                        PointerPressed="MicroBtn_PointerPressed"
+                                        PointerReleased="MicroBtn_PointerReleased"
+                                        PointerExited="MicroBtn_PointerReleased"
+                                        ToolTipService.ToolTip="下一集">
+                                        <Button.RenderTransform>
+                                            <ScaleTransform />
+                                        </Button.RenderTransform>
+                                        <Viewbox Width="18" Height="18">
+                                            <Canvas Width="24" Height="24">
+                                                <Path Data="M5.5,5.8 L15.5,12 L5.5,18.2 Z" Fill="#DCFFFFFF" />
+                                                <Rectangle Canvas.Left="17" Canvas.Top="5.5" Width="2.5" Height="13" RadiusX="0.8" RadiusY="0.8" Fill="#DCFFFFFF" />
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Button>
+                                </StackPanel>
+
+                                <!-- Right: Settings · Sidebar Panel -->
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                    <Button
+                                        x:Name="OscSettingsBtn"
+                                        Click="OscSettingsBtn_Click"
+                                        Width="32"
+                                        Height="32"
+                                        Padding="0"
+                                        CornerRadius="7"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        RenderTransformOrigin="0.5,0.5"
+                                        PointerPressed="MicroBtn_PointerPressed"
+                                        PointerReleased="MicroBtn_PointerReleased"
+                                        PointerExited="MicroBtn_PointerReleased"
+                                        ToolTipService.ToolTip="设置">
+                                        <Button.RenderTransform>
+                                            <ScaleTransform />
+                                        </Button.RenderTransform>
+                                        <Grid Width="32" Height="32">
+                                            <Viewbox Width="16" Height="16">
+                                                <Canvas Width="24" Height="24">
+                                                    <Path Fill="#D4FFFFFF" Data="M19.14,12.94 C19.18,12.64 19.2,12.33 19.2,12 C19.2,11.68 19.18,11.36 19.13,11.06 L21.16,9.48 C21.34,9.34 21.39,9.07 21.28,8.87 L19.36,5.55 C19.24,5.33 18.99,5.26 18.77,5.33 L16.38,6.29 C15.88,5.91 15.35,5.59 14.76,5.35 L14.4,2.81 C14.36,2.57 14.16,2.4 13.9,2.4 H10.06 C9.82,2.4 9.62,2.57 9.58,2.81 L9.22,5.35 C8.63,5.59 8.09,5.92 7.6,6.29 L5.21,5.33 C4.99,5.25 4.74,5.33 4.62,5.55 L2.7,8.87 C2.58,9.08 2.63,9.34 2.82,9.48 L4.85,11.06 C4.8,11.36 4.76,11.69 4.76,12 C4.76,12.31 4.78,12.64 4.83,12.94 L2.8,14.52 C2.62,14.66 2.57,14.93 2.68,15.13 L4.6,18.45 C4.72,18.67 4.97,18.74 5.19,18.67 L7.58,17.71 C8.08,18.09 8.61,18.41 9.2,18.65 L9.56,21.19 C9.61,21.43 9.8,21.6 10.04,21.6 H13.88 C14.12,21.6 14.32,21.43 14.35,21.19 L14.71,18.65 C15.3,18.41 15.84,18.09 16.33,17.71 L18.72,18.67 C18.94,18.75 19.19,18.67 19.31,18.45 L21.23,15.13 C21.35,14.92 21.3,14.66 21.11,14.52 Z M12,15.6 C10.02,15.6 8.4,13.98 8.4,12 C8.4,10.02 10.02,8.4 12,8.4 C13.98,8.4 15.6,10.02 15.6,12 C15.6,13.98 13.98,15.6 12,15.6 Z" />
+                                                </Canvas>
+                                            </Viewbox>
+                                            <Ellipse x:Name="OscSettingsDot" Width="3.5" Height="3.5" Fill="#FFFFFFFF" VerticalAlignment="Bottom" Margin="0,0,0,2" Visibility="Collapsed" />
+                                        </Grid>
+                                    </Button>
+
+                                    <Button
+                                        x:Name="OscPanelBtn"
+                                        Click="OscPanelBtn_Click"
+                                        Width="32"
+                                        Height="32"
+                                        Padding="0"
+                                        CornerRadius="7"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        RenderTransformOrigin="0.5,0.5"
+                                        PointerPressed="MicroBtn_PointerPressed"
+                                        PointerReleased="MicroBtn_PointerReleased"
+                                        PointerExited="MicroBtn_PointerReleased"
+                                        ToolTipService.ToolTip="音轨字幕与列表">
+                                        <Button.RenderTransform>
+                                            <ScaleTransform />
+                                        </Button.RenderTransform>
+                                        <Grid Width="32" Height="32">
+                                            <Viewbox Width="17" Height="17">
+                                                <Canvas Width="24" Height="24">
+                                                    <Path Stroke="#D4FFFFFF" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M8,7 H20 M8,12 H20 M8,17 H20" />
+                                                    <Ellipse Canvas.Left="3" Canvas.Top="6" Width="2.2" Height="2.2" Fill="#D4FFFFFF" />
+                                                    <Ellipse Canvas.Left="3" Canvas.Top="11" Width="2.2" Height="2.2" Fill="#D4FFFFFF" />
+                                                    <Ellipse Canvas.Left="3" Canvas.Top="16" Width="2.2" Height="2.2" Fill="#D4FFFFFF" />
+                                                </Canvas>
+                                            </Viewbox>
+                                            <Ellipse x:Name="OscPanelDot" Width="3.5" Height="3.5" Fill="#FFFFFFFF" VerticalAlignment="Bottom" Margin="0,0,0,2" Visibility="Collapsed" />
+                                        </Grid>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Row 2: Full-width precision seek bar with smooth hover growth & tabular numerals -->
+                            <Grid Grid.Row="1">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <TextBlock
+                                    x:Name="CurTimeText"
+                                    Grid.Column="0"
+                                    Text="00:00"
+                                    FontSize="11.5"
+                                    Typography.NumeralAlignment="Tabular"
+                                    FontFamily="Segoe UI Variable Text, Segoe UI"
+                                    Foreground="#E0FFFFFF"
+                                    VerticalAlignment="Center"
+                                    Margin="0,0,10,0"
+                                    Tapped="TimeText_Tapped"
+                                    ToolTipService.ToolTip="点击切换时间 / 时间码 / 帧号" />
+
+                                <Grid
+                                    x:Name="SeekWrap"
+                                    Grid.Column="1"
+                                    Height="22"
+                                    Background="Transparent"
+                                    VerticalAlignment="Center"
+                                    PointerEntered="SeekWrap_PointerEntered"
+                                    PointerExited="SeekWrap_PointerExited"
+                                    PointerPressed="SeekWrap_PointerPressed"
+                                    PointerMoved="SeekWrap_PointerMoved"
+                                    PointerReleased="SeekWrap_PointerReleased"
+                                    PointerCanceled="SeekWrap_PointerReleased"
+                                    SizeChanged="SeekWrap_SizeChanged">
+                                    <Border x:Name="SeekTrack" Height="3" CornerRadius="2" Background="#32FFFFFF" VerticalAlignment="Center" />
+                                    <Border x:Name="SeekFill" Height="3" CornerRadius="2" Background="#F5FFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" Width="0" />
+                                    <Ellipse x:Name="SeekThumb" Width="11" Height="11" Fill="#FFFFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" Opacity="0" RenderTransformOrigin="0.5,0.5">
+                                        <Ellipse.RenderTransform>
+                                            <ScaleTransform x:Name="SeekThumbScale" ScaleX="0.65" ScaleY="0.65" />
+                                        </Ellipse.RenderTransform>
+                                    </Ellipse>
+                                </Grid>
+
+                                <Border
+                                    x:Name="OscSpeedBadge"
+                                    Grid.Column="2"
+                                    Background="#22FFFFFF"
+                                    CornerRadius="4"
+                                    Padding="5,1"
+                                    Margin="8,0,0,0"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                                    <TextBlock x:Name="OscSpeedText" Text="1.5×" FontSize="10.5" Typography.NumeralAlignment="Tabular" Foreground="#EEFFFFFF" />
+                                </Border>
+
+                                <TextBlock
+                                    x:Name="DurTimeText"
+                                    Grid.Column="3"
+                                    Text="00:00"
+                                    FontSize="11.5"
+                                    Typography.NumeralAlignment="Tabular"
+                                    FontFamily="Segoe UI Variable Text, Segoe UI"
+                                    Foreground="#9AFFFFFF"
+                                    VerticalAlignment="Center"
+                                    Margin="10,0,0,0"
+                                    Tapped="TimeText_Tapped"
+                                    ToolTipService.ToolTip="点击切换时间 / 时间码 / 帧号" />
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </Border>
+            </Grid>
+
+            <!-- 4. Right Acrylic Media Sidebar (synced 120fps slide-in/fade + sliding tab underline) -->
+            <Grid
+                x:Name="SidebarPanel"
+                Width="296"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Stretch"
+                Visibility="Collapsed"
+                Opacity="0"
+                Background="#09000000"
+                BorderBrush="{StaticResource GlassSidebarBorder}"
+                BorderThickness="1,0,0,0"
+                AllowDrop="True"
+                DragOver="Sidebar_DragOver"
+                DragLeave="Sidebar_DragLeave"
+                Drop="Sidebar_Drop">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="SidebarTranslate" X="28" />
+                </Grid.RenderTransform>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="44" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Unified 44px Header with expanded uniform tab hitzones & smooth sliding underline -->
+                <Grid Grid.Row="0" BorderBrush="#14FFFFFF" BorderThickness="0,0,0,1" Padding="8,0,10,0">
+                    <Grid x:Name="SidebarTabsHost" HorizontalAlignment="Left" VerticalAlignment="Stretch">
+                        <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Stretch">
+                            <Button
+                                x:Name="TabPlaylistBtn"
+                                Click="TabPlaylistBtn_Click"
+                                MinWidth="76"
+                                Height="36"
+                                Padding="14,0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                HorizontalContentAlignment="Center"
+                                VerticalAlignment="Center">
+                                <TextBlock x:Name="TabPlaylistText" Text="播放列表" FontSize="13" FontWeight="SemiBold" Foreground="#F5FFFFFF" VerticalAlignment="Center" />
+                            </Button>
+
+                            <Button
+                                x:Name="TabTracksBtn"
+                                Click="TabTracksBtn_Click"
+                                MinWidth="76"
+                                Height="36"
+                                Padding="14,0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                HorizontalContentAlignment="Center"
+                                VerticalAlignment="Center">
+                                <TextBlock x:Name="TabTracksText" Text="音轨与字幕" FontSize="13" Foreground="#88FFFFFF" VerticalAlignment="Center" />
+                            </Button>
+                        </StackPanel>
+
+                        <Border
+                            x:Name="SidebarTabPill"
+                            Height="2"
+                            Width="52"
+                            Background="#F2FFFFFF"
+                            CornerRadius="1"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Bottom"
+                            IsHitTestVisible="False">
+                            <Border.RenderTransform>
+                                <TranslateTransform x:Name="SidebarTabPillX" X="12" />
+                            </Border.RenderTransform>
+                        </Border>
+                    </Grid>
+
+                    <Button
+                        x:Name="CollapseSidebarBtn"
+                        Click="CollapseSidebarBtn_Click"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Width="28"
+                        Height="28"
+                        Padding="0"
+                        CornerRadius="6"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        ToolTipService.ToolTip="收起面板">
+                        <Viewbox Width="13" Height="13">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M9,18 L15,12 L9,6" Stroke="#C4FFFFFF" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+                </Grid>
+
+                <!-- TAB 1: Playlist -->
+                <Grid x:Name="PlaylistTabHost" Grid.Row="1">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="40" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <TextBlock
+                            x:Name="PlaylistEmptyText"
+                            Text="播放列表为空"
+                            FontSize="12.5"
+                            Foreground="#78FFFFFF"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Visibility="Collapsed" />
+
+                        <ScrollViewer x:Name="PlaylistScroll" Padding="6,6" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="PlaylistStack" Spacing="2" />
+                        </ScrollViewer>
+
+                        <Border
+                            x:Name="PlaylistDropBanner"
+                            Background="#CC161618"
+                            BorderBrush="#44FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Margin="10"
+                            Visibility="Collapsed"
+                            IsHitTestVisible="False">
+                            <TextBlock
+                                x:Name="PlaylistDropHintText"
+                                Text="松开以追加到播放列表"
+                                FontSize="12.5"
+                                Foreground="#E6FFFFFF"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+                        </Border>
+                    </Grid>
+
+                    <!-- 40px minimal pure-icon playlist footer with pill active highlights -->
+                    <Grid Grid.Row="1" BorderBrush="#14FFFFFF" BorderThickness="0,1,0,0" Padding="10,0">
+                        <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <Button
+                                x:Name="RepeatBtn"
+                                Click="RepeatBtn_Click"
+                                Width="30"
+                                Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                ToolTipService.ToolTip="顺序">
+                                <Viewbox Width="14" Height="14">
+                                    <Canvas Width="24" Height="24">
+                                        <Path x:Name="IconRepeatOff" Data="M4,7 H19 M15,3 L19,7 L15,11 M4,17 H19 M15,13 L19,17 L15,21" Stroke="#88FFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                        <Path x:Name="IconRepeatAll" Data="M17,2 L21,6 L17,10 M3,11 V10 A4,4 0 0,1 7,6 H21 M7,22 L3,18 L7,14 M21,13 V14 A4,4 0 0,1 17,18 H3" Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Visibility="Collapsed" />
+                                        <Path x:Name="IconRepeatOne" Data="M17,2 L21,6 L17,10 M3,11 V10 A4,4 0 0,1 7,6 H21 M7,22 L3,18 L7,14 M21,13 V14 A4,4 0 0,1 17,18 H3 M11,10 H12 V14" Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Visibility="Collapsed" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+
+                            <Button
+                                x:Name="ShuffleBtn"
+                                Click="ShuffleBtn_Click"
+                                Width="30"
+                                Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                ToolTipService.ToolTip="随机播放">
+                                <Viewbox Width="13.5" Height="13.5">
+                                    <Canvas Width="24" Height="24">
+                                        <Path x:Name="IconShuffle" Data="M16,3 H21 V8 M4,20 L21,3 M21,16 V21 H16 M15,15 L21,21 M4,4 L9,9" Stroke="#88FFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+
+                            <Button
+                                x:Name="ToggleDurBtn"
+                                Click="ToggleDurBtn_Click"
+                                Width="30"
+                                Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                ToolTipService.ToolTip="显隐视频时长 (F4)">
+                                <Viewbox Width="13.5" Height="13.5">
+                                    <Canvas Width="24" Height="24">
+                                        <Ellipse x:Name="IconDurCircle" Canvas.Left="3" Canvas.Top="3" Width="18" Height="18" Stroke="#88FFFFFF" StrokeThickness="1.8" />
+                                        <Path x:Name="IconDurHand" Data="M12,7 V12 L15,14" Stroke="#88FFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <Button
+                                x:Name="AddFilesBtn"
+                                Click="AddFilesBtn_Click"
+                                Width="30"
+                                Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                ToolTipService.ToolTip="添加视频">
+                                <Viewbox Width="14" Height="14">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M12,5 V19 M5,12 H19" Stroke="#C4FFFFFF" StrokeThickness="1.9" StrokeStartLineCap="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+
+                            <Button
+                                x:Name="ClearPlaylistBtn"
+                                Click="ClearPlaylistBtn_Click"
+                                Width="30"
+                                Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                ToolTipService.ToolTip="清空列表">
+                                <Viewbox Width="13.5" Height="13.5">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M3,6 H21 M8,6 V4 H16 V6 M19,6 L18,20 H6 L5,6" Stroke="#C4FFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+
+                <!-- TAB 2: Audio & Subtitles + Smooth Collapsible Adjust Drawer -->
+                <Grid x:Name="TracksTabHost" Grid.Row="1" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <ScrollViewer Grid.Row="0" Padding="14,12" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="16">
+                            <StackPanel Spacing="6">
+                                <TextBlock x:Name="SecAudioLabel" Text="音轨" FontSize="11.5" Foreground="#78FFFFFF" Margin="4,0,0,2" />
+                                <StackPanel x:Name="AudioTracksStack" Spacing="2" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="6">
+                                <TextBlock x:Name="SecSubLabel" Text="字幕" FontSize="11.5" Foreground="#78FFFFFF" Margin="4,0,0,2" />
+                                <StackPanel x:Name="SubTracksStack" Spacing="2" />
+                                <Button
+                                    x:Name="LoadSubBtn"
+                                    Click="LoadSubBtn_Click"
+                                    HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Left"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    CornerRadius="6"
+                                    Padding="8,7"
+                                    Foreground="#B8FFFFFF">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="+" FontSize="13" Width="14" TextAlignment="Center" />
+                                        <TextBlock x:Name="LoadSubText" Text="加载外挂字幕…" FontSize="12.5" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- Collapsible Adjust Drawer with rotating chevron -->
+                    <Border Grid.Row="1" BorderBrush="#14FFFFFF" BorderThickness="0,1,0,0" Padding="14,8,14,10">
+                        <StackPanel Spacing="8">
+                            <Grid>
+                                <Button
+                                    x:Name="AdjustToggleBtn"
+                                    Click="AdjustToggleBtn_Click"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Padding="2,4"
+                                    HorizontalAlignment="Left">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <TextBlock x:Name="AdjustChevron" Text="▸" FontSize="11" Foreground="#A8FFFFFF" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                            <TextBlock.RenderTransform>
+                                                <RotateTransform x:Name="AdjustChevronRotate" Angle="0" />
+                                            </TextBlock.RenderTransform>
+                                        </TextBlock>
+                                        <TextBlock x:Name="AdjustLabel" Text="微调" FontSize="12.5" Foreground="#D4FFFFFF" VerticalAlignment="Center" />
+                                        <Ellipse x:Name="AdjustDot" Width="5" Height="5" Fill="#FFFFFFFF" VerticalAlignment="Center" Visibility="Collapsed" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button
+                                    x:Name="AdjustResetBtn"
+                                    Click="AdjustResetBtn_Click"
+                                    Content="重置"
+                                    FontSize="11.5"
+                                    Foreground="#C4FFFFFF"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Padding="6,3"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed" />
+                            </Grid>
+
+                            <StackPanel x:Name="AdjustBody" Spacing="6" Visibility="Collapsed" Opacity="0">
+                                <Grid x:Name="AdjAudioDelayRow">
+                                    <TextBlock x:Name="AdjAudioDelayLabel" Text="音轨延迟" FontSize="12" Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Content="−" Click="AudioDelayMinus_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                        <TextBlock x:Name="AdjAudioDelayVal" Text="+0.0s" Width="46" TextAlignment="Center" FontSize="11.5" Typography.NumeralAlignment="Tabular" Foreground="#E0FFFFFF" VerticalAlignment="Center" />
+                                        <Button Content="+" Click="AudioDelayPlus_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Grid>
+                                    <TextBlock x:Name="AdjSubDelayLabel" Text="字幕延迟" FontSize="12" Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Content="−" Click="SubDelayMinus_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                        <TextBlock x:Name="AdjSubDelayVal" Text="+0.0s" Width="46" TextAlignment="Center" FontSize="11.5" Typography.NumeralAlignment="Tabular" Foreground="#E0FFFFFF" VerticalAlignment="Center" />
+                                        <Button Content="+" Click="SubDelayPlus_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Grid>
+                                    <TextBlock x:Name="AdjSubPosLabel" Text="位置" FontSize="12" Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Content="↑" Click="SubPosUp_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                        <TextBlock x:Name="AdjSubPosVal" Text="100" Width="46" TextAlignment="Center" FontSize="11.5" Typography.NumeralAlignment="Tabular" Foreground="#E0FFFFFF" VerticalAlignment="Center" />
+                                        <Button Content="↓" Click="SubPosDown_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Grid>
+                                    <TextBlock x:Name="AdjSubScaleLabel" Text="大小" FontSize="12" Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Content="−" Click="SubScaleMinus_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                        <TextBlock x:Name="AdjSubScaleVal" Text="100%" Width="46" TextAlignment="Center" FontSize="11.5" Typography.NumeralAlignment="Tabular" Foreground="#E0FFFFFF" VerticalAlignment="Center" />
+                                        <Button Content="+" Click="SubScalePlus_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Grid>
+                                    <TextBlock x:Name="AdjSubBrightLabel" Text="亮度" FontSize="12" Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Content="−" Click="SubBrightMinus_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                        <TextBlock x:Name="AdjSubBrightVal" Text="100%" Width="46" TextAlignment="Center" FontSize="11.5" Typography.NumeralAlignment="Tabular" Foreground="#E0FFFFFF" VerticalAlignment="Center" />
+                                        <Button Content="+" Click="SubBrightPlus_Click" Width="26" Height="24" Padding="0" CornerRadius="5" Background="#16FFFFFF" BorderThickness="0" Foreground="#E6FFFFFF" />
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- 8px Left-Edge Resize Grip -->
+                <Border
+                    x:Name="SidebarResizeGrip"
+                    Grid.RowSpan="2"
+                    Width="8"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Stretch"
+                    Background="Transparent"
+                    PointerEntered="SidebarResizeGrip_PointerEntered"
+                    PointerExited="SidebarResizeGrip_PointerExited"
+                    PointerPressed="SidebarResizeGrip_PointerPressed"
+                    PointerMoved="SidebarResizeGrip_PointerMoved"
+                    PointerReleased="SidebarResizeGrip_PointerReleased"
+                    PointerCanceled="SidebarResizeGrip_PointerReleased" />
+            </Grid>
+        </Grid>
+
+        <!-- ================================================================
+             LAYER B: Custom Auto-Hiding Top Titlebar (smooth opacity fade)
+             ================================================================ -->
+        <Grid
+            x:Name="TitleBarGrid"
+            Height="38"
+            VerticalAlignment="Top"
+            Background="Transparent"
+            PointerEntered="TitleBarGrid_PointerEntered"
+            PointerExited="TitleBarGrid_PointerExited">
+
+            <Border x:Name="TitleScrim" Height="56" VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#86000000" Offset="0" />
+                        <GradientStop Color="#2C000000" Offset="0.6" />
+                        <GradientStop Color="#00000000" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+            </Border>
+
+            <TextBlock
+                x:Name="TitleText"
+                Text="Plain Frame"
+                FontSize="12.5"
+                FontWeight="SemiBold"
+                Foreground="#E4FFFFFF"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                TextTrimming="CharacterEllipsis"
+                MaxWidth="560"
+                Margin="120,0"
+                IsHitTestVisible="False" />
+
+            <!-- Custom Monochrome Window Caption Buttons (with refined crimson Close hover) -->
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Stretch">
+                <Button
+                    x:Name="WinMinBtn"
+                    Click="WinMinBtn_Click"
+                    Width="44"
+                    Height="38"
+                    Padding="0"
+                    CornerRadius="0"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    ToolTipService.ToolTip="最小化">
+                    <Rectangle Width="10" Height="1" Fill="#D4FFFFFF" />
+                </Button>
+
+                <Button
+                    x:Name="WinMaxBtn"
+                    Click="WinMaxBtn_Click"
+                    Width="44"
+                    Height="38"
+                    Padding="0"
+                    CornerRadius="0"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    ToolTipService.ToolTip="最大化">
+                    <Grid>
+                        <Border x:Name="IconMaxSquare" Width="9.5" Height="9.5" BorderBrush="#D4FFFFFF" BorderThickness="1.1" CornerRadius="1" />
+                        <Canvas x:Name="IconRestoreSquares" Width="11" Height="11" Visibility="Collapsed">
+                            <Path Data="M3,3 V1 H10 V8 H8" Stroke="#D4FFFFFF" StrokeThickness="1.1" />
+                            <Rectangle Canvas.Left="1" Canvas.Top="3" Width="7" Height="7" Stroke="#D4FFFFFF" StrokeThickness="1.1" />
+                        </Canvas>
+                    </Grid>
+                </Button>
+
+                <Button
+                    x:Name="WinCloseBtn"
+                    Click="WinCloseBtn_Click"
+                    Width="46"
+                    Height="38"
+                    Padding="0"
+                    CornerRadius="0"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    PointerEntered="WinCloseBtn_PointerEntered"
+                    PointerExited="WinCloseBtn_PointerExited"
+                    ToolTipService.ToolTip="关闭">
+                    <Viewbox Width="10" Height="10">
+                        <Canvas Width="10" Height="10">
+                            <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="#D4FFFFFF" StrokeThickness="1.15" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                        </Canvas>
+                    </Viewbox>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- ================================================================
+             LAYER C: Top-Left Minimal Monochrome OSD Pill (smooth scale + title offset)
+             ================================================================ -->
+        <Border
+            x:Name="OsdBadge"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Margin="18,16,0,0"
+            Padding="12,5"
+            CornerRadius="7"
+            Background="#B4141416"
+            BorderBrush="{StaticResource GlassSpecularBorder}"
+            BorderThickness="1"
+            Opacity="0"
+            Visibility="Collapsed"
+            IsHitTestVisible="False"
+            RenderTransformOrigin="0,0.5">
+            <Border.RenderTransform>
+                <TransformGroup>
+                    <ScaleTransform x:Name="OsdScale" ScaleX="0.94" ScaleY="0.94" />
+                    <TranslateTransform x:Name="OsdTranslate" Y="30" />
+                </TransformGroup>
+            </Border.RenderTransform>
+            <TextBlock
+                x:Name="OsdText"
+                Text=""
+                FontSize="12.5"
+                FontWeight="SemiBold"
+                Typography.NumeralAlignment="Tabular"
+                Foreground="#F5FFFFFF" />
+        </Border>
+
+        <!-- ================================================================
+             LAYER D: In-Window Movable & 8-Edge Resizable Floating Settings Card
+             ================================================================ -->
+        <Canvas x:Name="SettingsLayer" Visibility="Collapsed">
+            <Grid
+                x:Name="SettingsCard"
+                Width="540"
+                Height="446"
+                Canvas.Left="120"
+                Canvas.Top="86"
+                Opacity="0"
+                RenderTransformOrigin="0.5,0.5">
+                <Grid.RenderTransform>
+                    <ScaleTransform x:Name="SettingsCardScale" ScaleX="0.96" ScaleY="0.96" />
+                </Grid.RenderTransform>
+
+                <!-- Clean specular top-lit frosted glass shell (no dark outer rim) -->
+                <Border
+                    CornerRadius="10"
+                    Background="#24141418"
+                    BorderBrush="{StaticResource GlassFloatingBorder}"
+                    BorderThickness="1">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="44" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Draggable 44px Header with expanded uniform tab hitzones & sliding underline -->
+                        <Grid
+                            x:Name="SettingsDragHeader"
+                            Grid.Row="0"
+                            Background="Transparent"
+                            BorderBrush="#1AFFFFFF"
+                            BorderThickness="0,0,0,1"
+                            Padding="8,0,10,0"
+                            PointerPressed="SettingsDragHeader_PointerPressed"
+                            PointerMoved="SettingsDragHeader_PointerMoved"
+                            PointerReleased="SettingsDragHeader_PointerReleased"
+                            PointerCanceled="SettingsDragHeader_PointerReleased">
+                            <Grid x:Name="SettingsTabsHost" HorizontalAlignment="Left" VerticalAlignment="Stretch">
+                                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Stretch">
+                                    <Button x:Name="SetTabGeneralBtn" Click="SettingsTabGeneral_Click" MinWidth="68" Height="36" Padding="14,0" CornerRadius="6" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock x:Name="SetTabGeneralText" Text="设置" FontSize="13" FontWeight="SemiBold" Foreground="#F5FFFFFF" VerticalAlignment="Center" />
+                                    </Button>
+
+                                    <Button x:Name="SetTabShortcutsBtn" Click="SettingsTabShortcuts_Click" MinWidth="68" Height="36" Padding="14,0" CornerRadius="6" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock x:Name="SetTabShortcutsText" Text="快捷键" FontSize="13" Foreground="#88FFFFFF" VerticalAlignment="Center" />
+                                    </Button>
+
+                                    <Button x:Name="SetTabAboutBtn" Click="SettingsTabAbout_Click" MinWidth="68" Height="36" Padding="14,0" CornerRadius="6" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock x:Name="SetTabAboutText" Text="关于" FontSize="13" Foreground="#88FFFFFF" VerticalAlignment="Center" />
+                                    </Button>
+                                </StackPanel>
+
+                                <Border
+                                    x:Name="SettingsTabPill"
+                                    Height="2"
+                                    Width="44"
+                                    Background="#F2FFFFFF"
+                                    CornerRadius="1"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Bottom"
+                                    IsHitTestVisible="False">
+                                    <Border.RenderTransform>
+                                        <TranslateTransform x:Name="SettingsTabPillX" X="12" />
+                                    </Border.RenderTransform>
+                                </Border>
+                            </Grid>
+
+                                <Button
+                                    x:Name="CloseSettingsBtn"
+                                    Click="CloseSettingsBtn_Click"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Width="28"
+                                    Height="28"
+                                    Padding="0"
+                                    CornerRadius="6"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    ToolTipService.ToolTip="关闭">
+                                    <Viewbox Width="10" Height="10">
+                                        <Canvas Width="10" Height="10">
+                                            <Path Data="M1.5,1.5 L8.5,8.5 M8.5,1.5 L1.5,8.5" Stroke="#C4FFFFFF" StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Button>
+                            </Grid>
+
+                            <!-- TAB 1: Settings (3 + 2 Ultra-Lean Layout with unified sleek Frost slider!) -->
+                            <ScrollViewer x:Name="SettingsGeneralView" Grid.Row="1" Padding="20,16" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Spacing="14">
+                                    <TextBlock x:Name="SetSecGeneralText" Text="通用" FontSize="11.5" Foreground="#78FFFFFF" />
+
+                                    <!-- Custom Sleek Monochrome Frost Transparency Bar (matches OSC style!) -->
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="168" />
+                                            <ColumnDefinition Width="34" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="SetFrostLabel" Text="毛玻璃通透度" FontSize="13" Foreground="#ECFFFFFF" VerticalAlignment="Center" />
+
+                                        <Grid
+                                            x:Name="FrostBarWrap"
+                                            Grid.Column="1"
+                                            Height="24"
+                                            Background="Transparent"
+                                            VerticalAlignment="Center"
+                                            PointerEntered="FrostBarWrap_PointerEntered"
+                                            PointerExited="FrostBarWrap_PointerExited"
+                                            PointerPressed="FrostBarWrap_PointerPressed"
+                                            PointerMoved="FrostBarWrap_PointerMoved"
+                                            PointerReleased="FrostBarWrap_PointerReleased"
+                                            PointerCanceled="FrostBarWrap_PointerReleased"
+                                            SizeChanged="FrostBarWrap_SizeChanged">
+                                            <Border x:Name="FrostTrack" Height="3" CornerRadius="1.5" Background="#34FFFFFF" VerticalAlignment="Center" />
+                                            <Border x:Name="FrostFill" Height="3" CornerRadius="1.5" Background="#ECFFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" Width="84" />
+                                            <Ellipse x:Name="FrostThumb" Width="11" Height="11" Fill="#FFFFFFFF" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="78,0,0,0" RenderTransformOrigin="0.5,0.5">
+                                                <Ellipse.RenderTransform>
+                                                    <ScaleTransform x:Name="FrostThumbScale" ScaleX="0.92" ScaleY="0.92" />
+                                                </Ellipse.RenderTransform>
+                                            </Ellipse>
+                                        </Grid>
+
+                                        <TextBlock x:Name="FrostValText" Grid.Column="2" Text="50" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="#C4FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <Border Height="1" Background="#14FFFFFF" />
+
+                                    <!-- UI Language -->
+                                    <Grid>
+                                        <TextBlock x:Name="SetLangLabel" Text="界面语言" FontSize="13" Foreground="#ECFFFFFF" VerticalAlignment="Center" />
+                                        <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button x:Name="LangSysBtn" Tag="system" Content="系统" Click="LangBtn_Click" FontSize="12" Padding="10,4" CornerRadius="6" BorderThickness="0" />
+                                            <Button x:Name="LangZhBtn" Tag="zh-CN" Content="中文" Click="LangBtn_Click" FontSize="12" Padding="10,4" CornerRadius="6" BorderThickness="0" />
+                                            <Button x:Name="LangEnBtn" Tag="en" Content="English" Click="LangBtn_Click" FontSize="12" Padding="10,4" CornerRadius="6" BorderThickness="0" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Border Height="1" Background="#14FFFFFF" />
+
+                                    <!-- Screenshot Directory -->
+                                    <Grid>
+                                        <TextBlock x:Name="SetShotDirLabel" Text="截图保存位置" FontSize="13" Foreground="#ECFFFFFF" VerticalAlignment="Center" />
+                                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button
+                                                x:Name="ChooseShotDirBtn"
+                                                Click="ChooseShotDirBtn_Click"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                CornerRadius="6"
+                                                Padding="8,4">
+                                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="ShotDirShortText" Text="Pictures / Plain Frame" FontSize="12" Foreground="#D4FFFFFF" />
+                                                    <TextBlock Text="▾" FontSize="10" Foreground="#88FFFFFF" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button
+                                                x:Name="OpenShotDirBtn"
+                                                Click="OpenShotDirBtn_Click"
+                                                Width="28"
+                                                Height="28"
+                                                Padding="0"
+                                                CornerRadius="6"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                ToolTipService.ToolTip="打开目录">
+                                                <Viewbox Width="13" Height="13">
+                                                    <Canvas Width="24" Height="24">
+                                                        <Path Data="M22,19 A2,2 0 0,1 20,21 H4 A2,2 0 0,1 2,19 V5 A2,2 0 0,1 4,3 H9 L11,6 H20 A2,2 0 0,1 22,8 Z" Stroke="#C4FFFFFF" StrokeThickness="1.75" StrokeLineJoin="Round" />
+                                                    </Canvas>
+                                                </Viewbox>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <TextBlock x:Name="SetSecPlayDecodeText" Text="播放与解码" FontSize="11.5" Foreground="#78FFFFFF" Margin="0,12,0,0" />
+
+                                    <!-- Long-Press Arrow Speed -->
+                                    <Grid>
+                                        <TextBlock x:Name="SetBoostSpeedLabel" Text="长按方向键倍速" FontSize="13" Foreground="#ECFFFFFF" VerticalAlignment="Center" />
+                                        <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button x:Name="Boost15Btn" Tag="1.5" Content="1.5×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
+                                            <Button x:Name="Boost20Btn" Tag="2" Content="2×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
+                                            <Button x:Name="Boost30Btn" Tag="3" Content="3×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
+                                            <Button x:Name="Boost40Btn" Tag="4" Content="4×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Border Height="1" Background="#14FFFFFF" />
+
+                                    <!-- Hardware Decoding -->
+                                    <Grid>
+                                        <TextBlock x:Name="SetHwdecLabel" Text="硬件解码" FontSize="13" Foreground="#ECFFFFFF" VerticalAlignment="Center" />
+                                        <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button x:Name="HwdecAutoBtn" Tag="auto" Content="自动" Click="HwdecBtn_Click" FontSize="12" Padding="10,4" CornerRadius="6" BorderThickness="0" />
+                                            <Button x:Name="HwdecCopyBtn" Tag="auto-copy" Content="安全" Click="HwdecBtn_Click" FontSize="12" Padding="10,4" CornerRadius="6" BorderThickness="0" />
+                                            <Button x:Name="HwdecNoBtn" Tag="no" Content="软解" Click="HwdecBtn_Click" FontSize="12" Padding="10,4" CornerRadius="6" BorderThickness="0" />
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+                            </ScrollViewer>
+
+                            <!-- TAB 2: Shortcuts -->
+                            <ScrollViewer x:Name="SettingsShortcutsView" Grid.Row="1" Padding="20,16" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                                <Grid x:Name="ShortcutsGrid" ColumnSpacing="24" RowSpacing="18">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <StackPanel x:Name="ScGroupPlay" Grid.Row="0" Grid.Column="0" Spacing="7" />
+                                    <StackPanel x:Name="ScGroupAudio" Grid.Row="0" Grid.Column="1" Spacing="7" />
+                                    <StackPanel x:Name="ScGroupFile" Grid.Row="1" Grid.Column="0" Spacing="7" />
+                                    <StackPanel x:Name="ScGroupList" Grid.Row="1" Grid.Column="1" Spacing="7" />
+                                </Grid>
+                            </ScrollViewer>
+
+                            <!-- TAB 3: About -->
+                            <StackPanel x:Name="SettingsAboutView" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Visibility="Collapsed">
+                                <Viewbox Width="62" Height="62" HorizontalAlignment="Center">
+                                    <Canvas Width="128" Height="128">
+                                        <Path Data="M36,30 C36,21 46,18 53,23 L53,105 C46,110 36,107 36,98 Z">
+                                            <Path.Fill>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                    <GradientStop Color="#FF72727C" Offset="0" />
+                                                    <GradientStop Color="#FFA8A8B2" Offset="1" />
+                                                </LinearGradientBrush>
+                                            </Path.Fill>
+                                        </Path>
+                                        <Path Data="M38,100 C43,107 51,108 58,103 L101,76 C108,71 107,60 99,59 L46,89 Z">
+                                            <Path.Fill>
+                                                <LinearGradientBrush StartPoint="0,1" EndPoint="1,0">
+                                                    <GradientStop Color="#FFDADBE2" Offset="0" />
+                                                    <GradientStop Color="#FF888894" Offset="1" />
+                                                </LinearGradientBrush>
+                                            </Path.Fill>
+                                        </Path>
+                                        <Path Data="M38,28 C43,21 51,20 58,25 L101,52 C109,57 109,69 100,74 L88,66 L47,39 Z">
+                                            <Path.Fill>
+                                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.6">
+                                                    <GradientStop Color="#FFFFFFFF" Offset="0" />
+                                                    <GradientStop Color="#FFC6C6D0" Offset="1" />
+                                                </LinearGradientBrush>
+                                            </Path.Fill>
+                                        </Path>
+                                    </Canvas>
+                                </Viewbox>
+
+                                <TextBlock Text="Plain Frame" FontSize="17" FontWeight="SemiBold" Foreground="#F5FFFFFF" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                <TextBlock x:Name="AboutVersionText" Text="v0.2.0" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="#88FFFFFF" HorizontalAlignment="Center" />
+                                <Button
+                                    x:Name="CheckUpdateBtn"
+                                    Content="检查更新"
+                                    Click="CheckUpdateBtn_Click"
+                                    HorizontalAlignment="Center"
+                                    Margin="0,10,0,0"
+                                    Padding="16,6"
+                                    CornerRadius="7"
+                                    Background="#18FFFFFF"
+                                    BorderBrush="{StaticResource GlassSpecularBorder}"
+                                    BorderThickness="1"
+                                    Foreground="#ECFFFFFF"
+                                    FontSize="12" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                <!-- 8-Edge & Corner Resize Grips -->
+                <Border x:Name="GripN" Tag="N" Height="6" VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="10,0,10,0" Background="Transparent"
+                        PointerPressed="SettingsResizeGrip_PointerPressed" PointerMoved="SettingsResizeGrip_PointerMoved" PointerReleased="SettingsResizeGrip_PointerReleased" PointerCanceled="SettingsResizeGrip_PointerReleased" />
+                <Border x:Name="GripS" Tag="S" Height="6" VerticalAlignment="Bottom" HorizontalAlignment="Stretch" Margin="10,0,10,0" Background="Transparent"
+                        PointerPressed="SettingsResizeGrip_PointerPressed" PointerMoved="SettingsResizeGrip_PointerMoved" PointerReleased="SettingsResizeGrip_PointerReleased" PointerCanceled="SettingsResizeGrip_PointerReleased" />
+                <Border x:Name="GripW" Tag="W" Width="6" HorizontalAlignment="Left" VerticalAlignment="Stretch" Margin="0,10,0,10" Background="Transparent"
+                        PointerPressed="SettingsResizeGrip_PointerPressed" PointerMoved="SettingsResizeGrip_PointerMoved" PointerReleased="SettingsResizeGrip_PointerReleased" PointerCanceled="SettingsResizeGrip_PointerReleased" />
+                <Border x:Name="GripE" Tag="E" Width="6" HorizontalAlignment="Right" VerticalAlignment="Stretch" Margin="0,10,0,10" Background="Transparent"
+                        PointerPressed="SettingsResizeGrip_PointerPressed" PointerMoved="SettingsResizeGrip_PointerMoved" PointerReleased="SettingsResizeGrip_PointerReleased" PointerCanceled="SettingsResizeGrip_PointerReleased" />
+                <Border x:Name="GripNW" Tag="NW" Width="10" Height="10" HorizontalAlignment="Left" VerticalAlignment="Top" Background="Transparent"
+                        PointerPressed="SettingsResizeGrip_PointerPressed" PointerMoved="SettingsResizeGrip_PointerMoved" PointerReleased="SettingsResizeGrip_PointerReleased" PointerCanceled="SettingsResizeGrip_PointerReleased" />
+                <Border x:Name="GripNE" Tag="NE" Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Top" Background="Transparent"
+                        PointerPressed="SettingsResizeGrip_PointerPressed" PointerMoved="SettingsResizeGrip_PointerMoved" PointerReleased="SettingsResizeGrip_PointerReleased" PointerCanceled="SettingsResizeGrip_PointerReleased" />
+                <Border x:Name="GripSW" Tag="SW" Width="10" Height="10" HorizontalAlignment="Left" VerticalAlignment="Bottom" Background="Transparent"
+                        PointerPressed="SettingsResizeGrip_PointerPressed" PointerMoved="SettingsResizeGrip_PointerMoved" PointerReleased="SettingsResizeGrip_PointerReleased" PointerCanceled="SettingsResizeGrip_PointerReleased" />
+                <Border x:Name="GripSE" Tag="SE" Width="10" Height="10" HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="Transparent"
+                        PointerPressed="SettingsResizeGrip_PointerPressed" PointerMoved="SettingsResizeGrip_PointerMoved" PointerReleased="SettingsResizeGrip_PointerReleased" PointerCanceled="SettingsResizeGrip_PointerReleased" />
+            </Grid>
+        </Canvas>
+
+        <!-- ================================================================
+             LAYER E: Frosted Acrylic Right-Click Context Menu (synced fade + drop)
+             ================================================================ -->
+        <Grid x:Name="ContextMenuBackdrop" Background="Transparent" Visibility="Collapsed" PointerPressed="ContextMenuBackdrop_PointerPressed">
+            <Canvas>
+                <Border
+                    x:Name="ContextMenuCard"
+                    MinWidth="210"
+                    CornerRadius="10"
+                    Background="#28141418"
+                    BorderBrush="{StaticResource GlassFloatingBorder}"
+                    BorderThickness="1"
+                    Padding="6"
+                    Opacity="0">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="ContextMenuTranslate" Y="-4" />
+                    </Border.RenderTransform>
+                    <StackPanel x:Name="ContextMenuStack" Spacing="2" />
+                </Border>
+            </Canvas>
+        </Grid>
+
+        <!-- ================================================================
+             LAYER F: File Drop Visual Ring
+             ================================================================ -->
+        <Border
+            x:Name="DropRing"
+            Margin="10"
+            CornerRadius="10"
+            BorderBrush="#66FFFFFF"
+            BorderThickness="1.5"
+            Background="#18000000"
+            Visibility="Collapsed"
+            IsHitTestVisible="False" />
+    </Grid>
+</Window>
