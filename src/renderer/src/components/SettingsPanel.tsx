@@ -3,114 +3,11 @@ import type { HwdecMode, Settings, SettingsTab, UiLanguage, UpdateCheckResult } 
 import type { I18nKey } from '@shared/i18n'
 import { useT } from '../useT'
 
-interface DropdownOption<T extends string | number> {
-  value: T
-  label: string
-}
-
-function SelectDropdown<T extends string | number>({
-  value,
-  options,
-  onChange
-}: {
-  value: T
-  options: DropdownOption<T>[]
-  onChange: (val: T) => void
-}) {
-  const [open, setOpen] = useState(false)
-  const [pos, setPos] = useState<{ top: number; left: number; minW: number }>({ top: 0, left: 0, minW: 224 })
-  const btnRef = useRef<HTMLButtonElement>(null)
-  const menuRef = useRef<HTMLDivElement>(null)
-
-  const current = options.find(o => o.value === value) ?? options[0]
-
-  useEffect(() => {
-    if (!open) return
-    const close = (e: Event): void => {
-      if (
-        e.type === 'mousedown' &&
-        (btnRef.current?.contains(e.target as Node) || menuRef.current?.contains(e.target as Node))
-      ) {
-        return
-      }
-      if (e.type === 'scroll' && menuRef.current?.contains(e.target as Node)) return
-      setOpen(false)
-    }
-    window.addEventListener('mousedown', close)
-    window.addEventListener('scroll', close, true)
-    return () => {
-      window.removeEventListener('mousedown', close)
-      window.removeEventListener('scroll', close, true)
-    }
-  }, [open])
-
-  const toggle = (): void => {
-    if (!open && btnRef.current) {
-      const r = btnRef.current.getBoundingClientRect()
-      const estH = Math.min(200, options.length * 28 + 10)
-      const flipUp = r.bottom + estH > window.innerHeight - 8
-      setPos({
-        top: flipUp ? Math.max(8, r.top - estH - 4) : r.bottom + 4,
-        left: Math.max(8, Math.min(r.left, window.innerWidth - r.width - 8)),
-        minW: r.width
-      })
-    }
-    setOpen(v => !v)
-  }
-
-  return (
-    <>
-      <button ref={btnRef} className={`dropdown-trigger${open ? ' open' : ''}`} onClick={toggle}>
-        <span className="dropdown-label">{current?.label}</span>
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 9l6 6 6-6" />
-        </svg>
-      </button>
-      {open && (
-        <div
-          ref={menuRef}
-          className="dropdown-menu"
-          style={{ top: pos.top, left: pos.left, width: pos.minW }}
-        >
-          {options.map(opt => (
-            <button
-              key={String(opt.value)}
-              className={`dropdown-item${opt.value === value ? ' sel' : ''}`}
-              onClick={() => {
-                onChange(opt.value)
-                setOpen(false)
-              }}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </>
-  )
-}
-
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <button
-      role="switch"
-      aria-checked={checked}
-      className={`switch${checked ? ' on' : ''}`}
-      onClick={e => {
-        e.currentTarget.blur()
-        onChange(!checked)
-      }}
-    >
-      <span className="switch-knob" />
-    </button>
-  )
-}
-
 function formatShortDir(fullPath: string): string {
-  if (!fullPath) return 'Pictures\\Plain Frame'
+  if (!fullPath) return 'Pictures / Plain Frame'
   const parts = fullPath.replace(/\//g, '\\').split('\\').filter(Boolean)
-  if (parts.length <= 2) return fullPath
-  return `${parts[parts.length - 2]}\\${parts[parts.length - 1]}`
+  if (parts.length <= 2) return parts.join(' / ')
+  return `${parts[parts.length - 2]} / ${parts[parts.length - 1]}`
 }
 
 interface ShortcutItem {
@@ -171,7 +68,7 @@ export default function SettingsPanel({ settings, tab }: { settings: Settings; t
   const dragFrom = useRef<{ x: number; y: number } | null>(null)
   const dragging = useRef(false)
   const [defaultDir, setDefaultDir] = useState('')
-  const [version, setVersion] = useState('0.1.1')
+  const [version, setVersion] = useState('0.1.2')
   const [checking, setChecking] = useState(false)
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
 
@@ -260,18 +157,10 @@ export default function SettingsPanel({ settings, tab }: { settings: Settings; t
 
   const effectiveScreenshotDir = settings.screenshotDir?.trim() || defaultDir
 
-  const langChoices: DropdownOption<string>[] = [
-    { value: '', label: t('set.langDefault') },
-    { value: 'zh,chi,zho,chs,cht', label: '中文' },
-    { value: 'en,eng', label: 'English' },
-    { value: 'ja,jpn', label: '日本語' },
-    { value: 'ko,kor', label: '한국어' }
-  ]
-
-  const renderShortcutCard = (grp: ShortcutGroup) => (
-    <div key={grp.title} className="pf-group">
-      <div className="pf-group-title">{t(grp.title)}</div>
-      <div className="pf-card">
+  const renderShortcutGroup = (grp: ShortcutGroup) => (
+    <div key={grp.title} className="sc-group">
+      <div className="pf-sec sc-sec">{t(grp.title)}</div>
+      <div className="sc-list">
         {grp.items.map(item => (
           <div key={item.desc} className="sc-row">
             <span className="sc-desc">{t(item.desc)}</span>
@@ -291,36 +180,46 @@ export default function SettingsPanel({ settings, tab }: { settings: Settings; t
 
   return (
     <>
+      {/* Unified 44px draggable pure text-tab header (identical to Right Sidebar) */}
       <div
-        className="modal-head"
+        className="pf-head modal-head"
         onPointerDown={onHeaderPointerDown}
         onPointerMove={onHeaderPointerMove}
         onPointerUp={onHeaderPointerUp}
         onPointerCancel={onHeaderPointerUp}
       >
-        <div className="pf-seg modal-tabs">
+        <div className="pf-tabs">
           <button
-            className={`pf-seg-btn${tab === 'settings' ? ' active' : ''}`}
-            onClick={() => window.pf.setSettingsTab('settings')}
+            className={`pf-tab${tab === 'settings' ? ' active' : ''}`}
+            onClick={e => {
+              e.currentTarget.blur()
+              window.pf.setSettingsTab('settings')
+            }}
           >
             {t('set.title')}
           </button>
           <button
-            className={`pf-seg-btn${tab === 'shortcuts' ? ' active' : ''}`}
-            onClick={() => window.pf.setSettingsTab('shortcuts')}
+            className={`pf-tab${tab === 'shortcuts' ? ' active' : ''}`}
+            onClick={e => {
+              e.currentTarget.blur()
+              window.pf.setSettingsTab('shortcuts')
+            }}
           >
             {t('set.shortcuts')}
           </button>
           <button
-            className={`pf-seg-btn${tab === 'about' ? ' active' : ''}`}
-            onClick={() => window.pf.setSettingsTab('about')}
+            className={`pf-tab${tab === 'about' ? ' active' : ''}`}
+            onClick={e => {
+              e.currentTarget.blur()
+              window.pf.setSettingsTab('about')
+            }}
           >
             {t('set.about')}
           </button>
         </div>
 
         <button
-          className="modal-close-btn"
+          className="pf-icon-btn"
           title={t('win.close')}
           onClick={() => window.pf.closeSettings()}
         >
@@ -332,189 +231,142 @@ export default function SettingsPanel({ settings, tab }: { settings: Settings; t
       </div>
 
       {tab === 'settings' ? (
-        <div className="modal-body">
-          {/* Group 1: Appearance */}
-          <div className="pf-group">
-            <div className="pf-group-title">{t('set.secAppearance')}</div>
-            <div className="pf-card">
-              <div className="set-line">
-                <span className="set-label">{t('set.frost')}</span>
-                <div className="set-ctrl set-slider">
-                  <input
-                    className="set-range"
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={settings.frostStrength}
-                    style={{ ['--fill' as string]: `${settings.frostStrength}%` }}
-                    onChange={e => set('frostStrength', Number(e.target.value))}
-                  />
-                  <span className="set-num">{settings.frostStrength}</span>
-                </div>
+        <div className="modal-body settings-scroll">
+          {/* Ultra-lean 3 + 2 cardless layout */}
+          <div className="pf-sec">{t('set.secGeneral')}</div>
+          <div className="set-group">
+            <div className="set-line">
+              <span className="set-label">{t('set.frost')}</span>
+              <div className="set-slider">
+                <input
+                  className="set-range"
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={settings.frostStrength}
+                  style={{ ['--fill' as string]: `${settings.frostStrength}%` }}
+                  onChange={e => set('frostStrength', Number(e.target.value))}
+                />
+                <span className="set-num">{settings.frostStrength}</span>
+              </div>
+            </div>
+
+            <div className="set-line">
+              <span className="set-label">{t('set.uiLang')}</span>
+              <div className="pf-choices">
+                {(
+                  [
+                    ['system', t('set.langSystem')],
+                    ['zh-CN', t('set.langZh')],
+                    ['en', 'English']
+                  ] as [UiLanguage, string][]
+                ).map(([val, lbl]) => (
+                  <button
+                    key={val}
+                    className={`pf-choice${settings.uiLanguage === val ? ' active' : ''}`}
+                    onClick={e => {
+                      e.currentTarget.blur()
+                      set('uiLanguage', val)
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="set-line">
+              <span className="set-label">{t('set.screenshotDir')}</span>
+              <div className="set-dir">
+                <button
+                  className="pf-ghost-val set-dir-trigger"
+                  title={`${effectiveScreenshotDir} (${t('set.changeDir')})`}
+                  onClick={e => {
+                    e.currentTarget.blur()
+                    void window.pf.chooseScreenshotDir()
+                  }}
+                >
+                  <span className="pf-ghost-label">{formatShortDir(effectiveScreenshotDir)}</span>
+                  <svg className="pf-ghost-chev" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+                <button
+                  className="pf-icon-btn set-dir-open"
+                  title={t('set.openDir')}
+                  onClick={e => {
+                    e.currentTarget.blur()
+                    window.pf.openScreenshotDir()
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
+                  </svg>
+                </button>
               </div>
             </div>
           </div>
 
-          {/* Group 2: Playback & Capture */}
-          <div className="pf-group">
-            <div className="pf-group-title">{t('set.secPlayback')}</div>
-            <div className="pf-card">
-              <div className="set-line">
-                <span className="set-label">{t('set.longPressSpeed')}</span>
-                <div className="set-ctrl pf-seg seg-4">
-                  {[1.5, 2, 3, 4].map(v => (
-                    <button
-                      key={v}
-                      className={`pf-seg-btn${Math.abs(settings.longPressSpeed - v) < 0.05 ? ' active' : ''}`}
-                      onClick={e => {
-                        e.currentTarget.blur()
-                        set('longPressSpeed', v)
-                      }}
-                    >
-                      {`${v}×`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="set-line">
-                <span className="set-label">{t('set.screenshotDir')}</span>
-                <div className="set-ctrl set-dir">
-                  <div className="set-dir-path" title={effectiveScreenshotDir}>
-                    {formatShortDir(effectiveScreenshotDir)}
-                  </div>
+          <div className="pf-sec">{t('set.secPlayDecode')}</div>
+          <div className="set-group">
+            <div className="set-line">
+              <span className="set-label">{t('set.longPressSpeed')}</span>
+              <div className="pf-choices">
+                {[1.5, 2, 3, 4].map(v => (
                   <button
-                    className="set-dir-btn"
+                    key={v}
+                    className={`pf-choice${Math.abs(settings.longPressSpeed - v) < 0.05 ? ' active' : ''}`}
                     onClick={e => {
                       e.currentTarget.blur()
-                      void window.pf.chooseScreenshotDir()
+                      set('longPressSpeed', v)
                     }}
                   >
-                    {t('set.changeDir')}
+                    {`${v}×`}
                   </button>
-                  <button
-                    className="set-dir-icon"
-                    title={t('set.openDir')}
-                    onClick={e => {
-                      e.currentTarget.blur()
-                      window.pf.openScreenshotDir()
-                    }}
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
-                    </svg>
-                  </button>
-                </div>
-              </div>
-
-              <div className="set-line">
-                <span className="set-label">{t('set.scanFolder')}</span>
-                <Toggle checked={settings.scanFolder} onChange={v => set('scanFolder', v)} />
-              </div>
-
-              <div className="set-line">
-                <span className="set-label">{t('set.resume')}</span>
-                <Toggle checked={settings.resumePlayback} onChange={v => set('resumePlayback', v)} />
+                ))}
               </div>
             </div>
-          </div>
 
-          {/* Group 3: Decoding & Languages */}
-          <div className="pf-group">
-            <div className="pf-group-title">{t('set.secVideo')}</div>
-            <div className="pf-card">
-              <div className="set-line">
-                <span className="set-label">{t('set.hwdec')}</span>
-                <div className="set-ctrl pf-seg seg-3">
-                  {(
-                    [
-                      ['auto', t('set.hwdecAuto')],
-                      ['auto-copy', t('set.hwdecCopy')],
-                      ['no', t('set.hwdecNo')]
-                    ] as [HwdecMode, string][]
-                  ).map(([val, lbl]) => (
-                    <button
-                      key={val}
-                      className={`pf-seg-btn${settings.hwdec === val ? ' active' : ''}`}
-                      onClick={e => {
-                        e.currentTarget.blur()
-                        set('hwdec', val)
-                      }}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="set-line">
-                <span className="set-label">{t('set.autoSub')}</span>
-                <Toggle checked={settings.autoLoadSubs} onChange={v => set('autoLoadSubs', v)} />
-              </div>
-
-              <div className="set-line">
-                <span className="set-label">{t('set.prefAudioLang')}</span>
-                <div className="set-ctrl">
-                  <SelectDropdown<string>
-                    value={settings.prefAudioLang}
-                    options={langChoices}
-                    onChange={v => set('prefAudioLang', v)}
-                  />
-                </div>
-              </div>
-
-              <div className="set-line">
-                <span className="set-label">{t('set.prefSubLang')}</span>
-                <div className="set-ctrl">
-                  <SelectDropdown<string>
-                    value={settings.prefSubLang}
-                    options={langChoices}
-                    onChange={v => set('prefSubLang', v)}
-                  />
-                </div>
-              </div>
-
-              <div className="set-line">
-                <span className="set-label">{t('set.uiLang')}</span>
-                <div className="set-ctrl pf-seg seg-3">
-                  {(
-                    [
-                      ['system', t('set.langSystem')],
-                      ['zh-CN', '简体中文'],
-                      ['en', 'English']
-                    ] as [UiLanguage, string][]
-                  ).map(([val, lbl]) => (
-                    <button
-                      key={val}
-                      className={`pf-seg-btn${settings.uiLanguage === val ? ' active' : ''}`}
-                      onClick={e => {
-                        e.currentTarget.blur()
-                        set('uiLanguage', val)
-                      }}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
+            <div className="set-line">
+              <span className="set-label">{t('set.hwdec')}</span>
+              <div className="pf-choices">
+                {(
+                  [
+                    ['auto', t('set.hwdecAuto')],
+                    ['auto-copy', t('set.hwdecCopy')],
+                    ['no', t('set.hwdecNo')]
+                  ] as [HwdecMode, string][]
+                ).map(([val, lbl]) => (
+                  <button
+                    key={val}
+                    className={`pf-choice${settings.hwdec === val ? ' active' : ''}`}
+                    onClick={e => {
+                      e.currentTarget.blur()
+                      set('hwdec', val)
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                ))}
               </div>
             </div>
           </div>
         </div>
       ) : tab === 'shortcuts' ? (
-        <div className="modal-body">
+        <div className="modal-body sc-body">
           <div className="sc-pair-row">
-            {renderShortcutCard(TOP_SHORTCUT_ROW[0])}
-            {renderShortcutCard(TOP_SHORTCUT_ROW[1])}
+            {renderShortcutGroup(TOP_SHORTCUT_ROW[0])}
+            {renderShortcutGroup(TOP_SHORTCUT_ROW[1])}
           </div>
           <div className="sc-pair-row">
-            {renderShortcutCard(BOTTOM_SHORTCUT_ROW[0])}
-            {renderShortcutCard(BOTTOM_SHORTCUT_ROW[1])}
+            {renderShortcutGroup(BOTTOM_SHORTCUT_ROW[0])}
+            {renderShortcutGroup(BOTTOM_SHORTCUT_ROW[1])}
           </div>
         </div>
       ) : (
         <div className="modal-body about-body">
           <div className="about-stack">
-            <svg className="about-logo" width="64" height="64" viewBox="0 0 128 128" fill="none">
+            <svg className="about-logo" width="62" height="62" viewBox="0 0 128 128" fill="none">
               <defs>
                 <linearGradient id="pfAboutTop" x1="0" y1="0" x2="1" y2="0.6">
                   <stop offset="0%" stopColor="#ffffff" />

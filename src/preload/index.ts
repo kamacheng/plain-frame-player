@@ -34,7 +34,7 @@ const api = {
 
   togglePause: (): void => ipcRenderer.send('mpv:toggle-pause'),
   setPause: (paused: boolean): void => ipcRenderer.send('mpv:set-pause', paused),
-  seek: (sec: number): void => ipcRenderer.send('mpv:seek', sec),
+  seek: (sec: number, fast = false): void => ipcRenderer.send('mpv:seek', sec, fast),
   seekBy: (delta: number, exact = false, showHint = false): void =>
     ipcRenderer.send('mpv:seek-by', delta, exact, showHint),
   boostStart: (dir: 'forward' | 'backward'): void => ipcRenderer.send('mpv:boost-start', dir),
@@ -85,7 +85,12 @@ const api = {
   resizeGripTo: (dx: number, dy: number): void => ipcRenderer.send('win:resize-to', dx, dy),
   resizeGripEnd: (): void => ipcRenderer.send('win:resize-end'),
 
+  rightResizeStart: (): void => ipcRenderer.send('right:resize-start'),
+  rightResizeTo: (dx: number): void => ipcRenderer.send('right:resize-to', dx),
+  rightResizeEnd: (): void => ipcRenderer.send('right:resize-end'),
+
   toggleRightPanel: (tab?: RightPanelTab): void => ipcRenderer.send('ui:toggle-right', tab),
+  closeRightPanel: (): void => ipcRenderer.send('ui:close-right'),
   setRightTab: (tab: RightPanelTab): void => ipcRenderer.send('ui:right-tab', tab),
   toggleSettings: (tab?: SettingsTab): void => ipcRenderer.send('ui:toggle-settings', tab),
   closeSettings: (): void => ipcRenderer.send('ui:close-settings'),
@@ -93,15 +98,11 @@ const api = {
   settingsDragStart: (): void => ipcRenderer.send('settings:drag-start'),
   settingsDragTo: (dx: number, dy: number): void => ipcRenderer.send('settings:drag-to', dx, dy),
   settingsDragEnd: (): void => ipcRenderer.send('settings:drag-end'),
+  settingsResizeStart: (edge: string): void => ipcRenderer.send('settings:resize-start', edge),
+  settingsResizeTo: (dx: number, dy: number): void => ipcRenderer.send('settings:resize-to', dx, dy),
+  settingsResizeEnd: (): void => ipcRenderer.send('settings:resize-end'),
   closePanels: (): void => ipcRenderer.send('ui:close-panels'),
   handleEscape: (): void => ipcRenderer.send('ui:escape'),
-
-  syncTitleVisible: (visible: boolean): void => ipcRenderer.send('ui:title-visible', visible),
-  onTitleVisible: (cb: (visible: boolean) => void) => on('ui:title-visible', cb),
-  titleOverlayHover: (hovered: boolean): void => ipcRenderer.send('ui:title-overlay-hover', hovered),
-  onTitleOverlayHover: (cb: (hovered: boolean) => void) => on('ui:title-overlay-hover', cb),
-  titleOverlayDrag: (dragging: boolean): void => ipcRenderer.send('ui:title-overlay-drag', dragging),
-  onTitleOverlayDrag: (cb: (dragging: boolean) => void) => on('ui:title-overlay-drag', cb),
 
   showContextMenu: (screenX: number, screenY: number): void =>
     ipcRenderer.send('menu:show', screenX, screenY),

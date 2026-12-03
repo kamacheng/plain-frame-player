@@ -10,6 +10,7 @@ export interface MpvStartOptions {
 
 const OBSERVED_PROPS = [
   'pause',
+  'seeking',
   'time-pos',
   'duration',
   'volume',
@@ -68,6 +69,8 @@ export class MpvController extends EventEmitter {
       '--osc=no',
       '--vo=gpu-next',
       '--hwdec=auto',
+      '--force-seekable=yes',
+      '--demuxer-lavf-buffersize=131072',
       '--volume-max=100',
       '--focus-on=never',
       '--window-dragging=no',

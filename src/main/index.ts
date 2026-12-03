@@ -1,16 +1,34 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, screen, shell, type Rectangle } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  nativeImage,
+  nativeTheme,
+  net,
+  screen,
+  shell,
+  type Rectangle
+} from 'electron'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { MpvController } from './mpv'
 import { ThumbnailService } from './thumb'
 import { probeFileDuration, rememberKnownDuration } from './duration'
-import { CORNER_DEFAULT, CORNER_DONOTROUND, CORNER_ROUND, removeBorderLine, setCornerPreference } from './dwm'
 import {
-  clearResumePosition,
-  getResumePosition,
+  CORNER_DEFAULT,
+  CORNER_DONOTROUND,
+  CORNER_ROUND,
+  removeBorderLine,
+  setBorderColor,
+  setCornerPreference,
+  setDarkMode,
+  setWindowTopmost
+} from './dwm'
+import {
   getSettings,
   getWindowMemory,
-  saveResumePosition,
   saveWindowMemory,
   updateSetting
 } from './store'
@@ -48,15 +66,17 @@ const SUB_EXTS = new Set(['srt', 'ass', 'ssa', 'vtt', 'sub', 'idx', 'sup', 'lrc'
 const MAX_FOLDER_SCAN = 500
 const naturalCompare = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
 
-// Fixed golden-ratio floating capsule + slim DOM right sidebar + centered movable settings window
-const OSC_W = 520
+// Adaptive floating capsule + unified right sidebar + centered movable settings window
+const OSC_W = 500
+const OSC_MAX_W = 680
 const OSC_H = 84
 const OSC_MIN_W = 360
-const OSC_BOTTOM_GAP = 24
-const RIGHT_PANEL_MIN_W = 272
-const RIGHT_PANEL_MAX_W = 312
-const SETTINGS_W = 512
-const SETTINGS_H = 416
+const RIGHT_PANEL_MIN_W = 248
+const RIGHT_PANEL_MAX_W = 480
+const SETTINGS_W = 540
+const SETTINGS_H = 468
+const SETTINGS_MIN_W = 460
+const SETTINGS_MIN_H = 380
 const WIN_MIN_W = 680
 const WIN_MIN_H = 360
 
@@ -94,11 +114,16 @@ let bouncingOsMax = false
 let rightOpen = false
 let rightTab: RightPanelTab = 'playlist'
 let rightAnim: ReturnType<typeof setInterval> | null = null
-let mainTitleVisible = false
+let rightPanelCustomW = 296
+let layingOutRight = false
+let oscSyncTimer: ReturnType<typeof setTimeout> | null = null
+let rightResizeOrigin: { startW: number } | null = null
 let settingsOpen = false
 let settingsTab: SettingsTab = 'settings'
 let settingsAnim: ReturnType<typeof setInterval> | null = null
 let settingsDragOrigin: Rectangle | null = null
+let settingsResizeOrigin: { edge: string; bounds: Rectangle } | null = null
+let settingsSize = { w: SETTINGS_W, h: SETTINGS_H }
 
 // Floating OSC hotzone & fast hide state
 let oscShown = false
@@ -113,6 +138,9 @@ const pendingPrewarms: Array<() => void> = []
 
 let menuOpen = false
 let menuAnchor: { x: number; y: number } | null = null
+let menuOpenedAt = 0
+let lastPlayMenuSize = { w: 238, h: 266 }
+let lastHomeMenuSize = { w: 180, h: 112 }
 
 let dragOriginBounds: Rectangle | null = null
 let resizeOrigin: { edge: string; bounds: Rectangle } | null = null
@@ -126,9 +154,7 @@ let srcW = 0
 let srcH = 0
 let lastFittedPath = ''
 let lastFittedAspect = 0
-let lastPosSave = 0
 let lastTickEmit = 0
-let pendingResumeSec = 0
 let pendingStartupFiles: string[] = []
 let osdSeq = 1
 let osdTimer: ReturnType<typeof setTimeout> | null = null
@@ -138,6 +164,11 @@ let frameOsdId = 0
 let frameOsdTimer: ReturnType<typeof setTimeout> | null = null
 let seekAccDelta = 0
 let seekAccTimer: ReturnType<typeof setTimeout> | null = null
+let mpvSeeking = false
+let pendingSeekTarget: number | null = null
+let pendingSeekUntil = 0
+let seekInFlight = false
+let queuedSeek: { target: number; fast: boolean } | null = null
 let stepInFlight = false
 let stepPending: Array<'forward' | 'backward'> = []
 let stepGraceUntil = 0
@@ -223,6 +254,35 @@ function resetSeekAcc(): void {
   if (seekAccTimer) {
     clearTimeout(seekAccTimer)
     seekAccTimer = null
+  }
+}
+
+function resetSeekState(): void {
+  mpvSeeking = false
+  pendingSeekTarget = null
+  pendingSeekUntil = 0
+  queuedSeek = null
+}
+
+async function drainSeekQueue(): Promise<void> {
+  if (seekInFlight) return
+  seekInFlight = true
+  try {
+    while (queuedSeek && state.hasMedia && mpv?.isConnected) {
+      const req = queuedSeek
+      queuedSeek = null
+      const mode = req.fast ? 'absolute+keyframes' : 'absolute'
+      try {
+        await mpv.command(['seek', req.target, mode])
+      } catch {
+        // Fallback to keyframe seek if exact seek times out or fails on large/unindexed media
+        if (!req.fast && state.hasMedia && mpv?.isConnected) {
+          await mpv.command(['seek', req.target, 'absolute+keyframes']).catch(() => {})
+        }
+      }
+    }
+  } finally {
+    seekInFlight = false
   }
 }
 
@@ -340,9 +400,19 @@ function loadWindowUrl(win: BrowserWindow, query = ''): void {
 
 // On Windows 11, setOpacity(< 1) adds WS_EX_LAYERED which drops DWM Acrylic.
 // Re-asserting setBackgroundMaterial('acrylic') once when opacity settles back to 1
-// restores real frosted glass cleanly without flickering mid-fade.
+// restores real native Dark-Mode frosted glass cleanly without flickering mid-fade.
 const wentLayered = new WeakMap<BrowserWindow, boolean>()
 const childCorners = new WeakMap<BrowserWindow, number>()
+const SETTINGS_BORDER_COLOR = 0x003c3a3a // subtle monochrome hairline drawn natively by DWM
+
+function applyWindowChrome(w: BrowserWindow | null, cornerPref?: number): void {
+  if (!w || w.isDestroyed()) return
+  setDarkMode(w)
+  if (w === settingsWin) setBorderColor(w, SETTINGS_BORDER_COLOR)
+  else removeBorderLine(w)
+  const corner = cornerPref ?? childCorners.get(w)
+  if (corner !== undefined) setCornerPreference(w, corner)
+}
 
 function setWinOpacity(w: BrowserWindow | null, v: number): void {
   if (!w || w.isDestroyed()) return
@@ -356,9 +426,7 @@ function setWinOpacity(w: BrowserWindow | null, v: number): void {
     if (wentLayered.get(w)) {
       wentLayered.set(w, false)
       w.setBackgroundMaterial('acrylic')
-      removeBorderLine(w)
-      const corner = childCorners.get(w)
-      if (corner !== undefined) setCornerPreference(w, corner)
+      applyWindowChrome(w)
     }
   } catch {
     /* ignore */
@@ -367,6 +435,10 @@ function setWinOpacity(w: BrowserWindow | null, v: number): void {
 
 function parkOverlay(w: BrowserWindow | null): void {
   if (!w || w.isDestroyed()) return
+  w.setAlwaysOnTop(false)
+  setWindowTopmost(w, false)
+  w.setMinimumSize(0, 0)
+  w.setMaximumSize(16384, 16384)
   w.setBounds({ x: -3200, y: -3200, width: 1, height: 1 })
 }
 
@@ -377,8 +449,7 @@ function prewarmChildWindow(
 ): void {
   if (w.isDestroyed()) return
   childCorners.set(w, cornerPref)
-  removeBorderLine(w)
-  setCornerPreference(w, cornerPref)
+  applyWindowChrome(w, cornerPref)
   if (isCurrentlyActive()) {
     if (!w.isVisible()) w.showInactive()
     w.setIgnoreMouseEvents(false)
@@ -407,8 +478,7 @@ function schedulePrewarm(
 
 function ensureChildVisible(w: BrowserWindow, cornerPref: number): void {
   childCorners.set(w, cornerPref)
-  removeBorderLine(w)
-  setCornerPreference(w, cornerPref)
+  applyWindowChrome(w, cornerPref)
   if (!w.isVisible()) {
     setWinOpacity(w, 0)
     w.showInactive()
@@ -468,14 +538,14 @@ function animateOpacity(
 // ------------------------------------------------------------------ Layout --
 
 function rightPanelWidth(): number {
-  if (!mainWin || mainWin.isDestroyed()) return RIGHT_PANEL_MAX_W
+  if (!mainWin || mainWin.isDestroyed()) return rightPanelCustomW
   const b = mainWin.getBounds()
-  const maxAllowed = Math.max(RIGHT_PANEL_MIN_W, Math.floor(b.width * 0.42))
-  return Math.max(RIGHT_PANEL_MIN_W, Math.min(RIGHT_PANEL_MAX_W, maxAllowed))
+  const maxAllowed = Math.max(RIGHT_PANEL_MIN_W, Math.min(RIGHT_PANEL_MAX_W, Math.floor(b.width * 0.48)))
+  return Math.max(RIGHT_PANEL_MIN_W, Math.min(maxAllowed, rightPanelCustomW))
 }
 
 /**
- * Fixed golden-ratio floating capsule (520x84).
+ * Adaptive floating capsule (84px tall; width 500..680px & bottom gap 24..96px scale gently with viewport).
  * Smoothly re-centers in the unobstructed space when the right media sidebar is open.
  */
 function oscBounds(): Rectangle {
@@ -484,9 +554,11 @@ function oscBounds(): Rectangle {
   const rightInset = rightOpen ? rightPanelWidth() : 0
   const freeW = Math.max(OSC_MIN_W, b.width - rightInset)
 
-  const w = Math.round(Math.max(OSC_MIN_W, Math.min(OSC_W, freeW - 32)))
+  const targetW = Math.round(Math.max(OSC_W, Math.min(OSC_MAX_W, freeW * 0.34)))
+  const w = Math.round(Math.max(OSC_MIN_W, Math.min(targetW, freeW - 32)))
+  const bottomGap = Math.round(Math.max(24, Math.min(96, (b.height - 260) * 0.072)))
   const x = Math.round(b.x + (freeW - w) / 2)
-  const y = Math.round(b.y + b.height - OSC_H - OSC_BOTTOM_GAP)
+  const y = Math.round(b.y + b.height - OSC_H - bottomGap)
   return { x, y, width: w, height: OSC_H }
 }
 
@@ -496,19 +568,23 @@ function layoutOsc(): void {
 }
 
 function centerSettingsBounds(): Rectangle {
-  if (!mainWin || mainWin.isDestroyed()) return { x: 160, y: 120, width: SETTINGS_W, height: SETTINGS_H }
+  const sw = Math.max(SETTINGS_MIN_W, settingsSize.w)
+  const sh = Math.max(SETTINGS_MIN_H, settingsSize.h)
+  if (!mainWin || mainWin.isDestroyed()) return { x: 160, y: 120, width: sw, height: sh }
   const b = mainWin.getBounds()
   const disp = screen.getDisplayMatching(b)
-  const area = disp.workArea
-  let x = Math.round(b.x + (b.width - SETTINGS_W) / 2)
-  let y = Math.round(b.y + (b.height - SETTINGS_H) / 2)
-  x = Math.max(area.x + 8, Math.min(x, area.x + area.width - SETTINGS_W - 8))
-  y = Math.max(area.y + 8, Math.min(y, area.y + area.height - SETTINGS_H - 8))
-  return { x, y, width: SETTINGS_W, height: SETTINGS_H }
+  const area = preFsBounds ? disp.bounds : disp.workArea
+  const width = Math.min(sw, Math.max(SETTINGS_MIN_W, area.width - 16))
+  const height = Math.min(sh, Math.max(SETTINGS_MIN_H, area.height - 16))
+  let x = Math.round(b.x + (b.width - width) / 2)
+  let y = Math.round(b.y + (b.height - height) / 2)
+  x = Math.max(area.x + 8, Math.min(x, area.x + area.width - width - 8))
+  y = Math.max(area.y + 8, Math.min(y, area.y + area.height - height - 8))
+  return { x, y, width, height }
 }
 
 function rightPanelBounds(): Rectangle {
-  if (!mainWin || mainWin.isDestroyed()) return { x: 0, y: 0, width: RIGHT_PANEL_MAX_W, height: 540 }
+  if (!mainWin || mainWin.isDestroyed()) return { x: 0, y: 0, width: rightPanelCustomW, height: 540 }
   const b = mainWin.getBounds()
   const w = rightPanelWidth()
   return {
@@ -521,7 +597,16 @@ function rightPanelBounds(): Rectangle {
 
 function layoutRightPanel(): void {
   if (!rightPanelWin || rightPanelWin.isDestroyed() || !mainWin || mainWin.isDestroyed()) return
-  rightPanelWin.setBounds(rightPanelBounds())
+  const b = mainWin.getBounds()
+  const maxAllowed = Math.max(RIGHT_PANEL_MIN_W, Math.min(RIGHT_PANEL_MAX_W, Math.floor(b.width * 0.48)))
+  layingOutRight = true
+  try {
+    rightPanelWin.setMinimumSize(RIGHT_PANEL_MIN_W, 0)
+    rightPanelWin.setMaximumSize(maxAllowed, 16384)
+    rightPanelWin.setBounds(rightPanelBounds())
+  } finally {
+    layingOutRight = false
+  }
 }
 
 function layoutAllChildren(): void {
@@ -615,6 +700,7 @@ function showOsc(customHoldMs?: number): void {
 
   if (!oscShown || oscWin.getOpacity() < 0.99) {
     oscShown = true
+    syncFsTopmost()
     if (oscAnimTimer) {
       clearInterval(oscAnimTimer)
       oscAnimTimer = null
@@ -697,15 +783,17 @@ function setRightVisible(open: boolean): void {
 
   if (next) {
     closeContextMenu()
+    rightResizeOrigin = null
     layoutRightPanel()
     ensureChildVisible(rightPanelWin, rightPanelCorner())
     sendSafe(rightPanelWin, 'state:update', state)
     sendSafe(rightPanelWin, 'ui:panel-state', currentPanelState())
-    sendSafe(rightPanelWin, 'ui:title-visible', mainTitleVisible)
     rightPanelWin.setIgnoreMouseEvents(false)
+    syncFsTopmost()
     sendSafe(rightPanelWin, 'ui:panel-reveal', true)
     animateOpacity(rightPanelWin, rightPanelWin.getOpacity(), 1, 160, t => (rightAnim = t))
   } else {
+    rightResizeOrigin = null
     rightPanelWin.setIgnoreMouseEvents(true)
     returnFocusIfFocused(rightPanelWin)
     sendSafe(rightPanelWin, 'ui:panel-reveal', false)
@@ -737,16 +825,21 @@ function setSettingsVisible(open: boolean): void {
   if (open) {
     closeContextMenu()
     settingsDragOrigin = null
+    settingsResizeOrigin = null
+    settingsWin.setMinimumSize(SETTINGS_MIN_W, SETTINGS_MIN_H)
+    settingsWin.setMaximumSize(16384, 16384)
     settingsWin.setBounds(centerSettingsBounds())
     ensureChildVisible(settingsWin, CORNER_ROUND)
     sendSafe(settingsWin, 'state:update', state)
     sendSafe(settingsWin, 'settings:changed', settings)
     sendSafe(settingsWin, 'ui:panel-state', currentPanelState())
     settingsWin.setIgnoreMouseEvents(false)
+    syncFsTopmost()
     animateOpacity(settingsWin, settingsWin.getOpacity(), 1, 150, t => (settingsAnim = t))
     settingsWin.focus()
   } else {
     settingsDragOrigin = null
+    settingsResizeOrigin = null
     settingsWin.setIgnoreMouseEvents(true)
     returnFocusIfFocused(settingsWin)
     animateOpacity(
@@ -782,22 +875,32 @@ function closeContextMenu(): void {
 function openContextMenu(screenX: number, screenY: number): void {
   if (!menuWin || menuWin.isDestroyed()) return
   menuOpen = true
+  menuOpenedAt = Date.now()
   menuAnchor = { x: Math.round(screenX), y: Math.round(screenY) }
   if (state.hasMedia) {
     hideOsc(true)
     thumbs.hide()
+    if (rightOpen) setRightVisible(false)
   }
+  // Reveal immediately using cached dimensions so menuWin is never stuck off-screen
+  // waiting on Chromium's occluded-window rAF scheduler; menu:resize refines height if needed.
+  const cached = state.hasMedia ? lastPlayMenuSize : lastHomeMenuSize
+  positionAndRevealMenu(cached.w, cached.h, true)
   sendSafe(menuWin, 'state:update', state)
   sendSafe(menuWin, 'menu:opened')
   sendSafe(mainWin, 'menu:state', true)
 }
 
-function positionAndRevealMenu(w: number, h: number): void {
+function positionAndRevealMenu(w: number, h: number, isInitial = false): void {
   if (!menuOpen || !menuAnchor || !menuWin || menuWin.isDestroyed()) return
   const disp = screen.getDisplayNearestPoint(menuAnchor)
   const area = preFsBounds ? disp.bounds : disp.workArea
   const width = Math.max(176, Math.min(320, Math.ceil(w)))
   const height = Math.max(40, Math.min(area.height - 20, Math.ceil(h)))
+  if (!isInitial) {
+    if (state.hasMedia) lastPlayMenuSize = { w: width, h: height }
+    else lastHomeMenuSize = { w: width, h: height }
+  }
   let x = menuAnchor.x
   let y = menuAnchor.y
   if (x + width > area.x + area.width - 6) x = Math.max(area.x + 6, menuAnchor.x - width)
@@ -806,16 +909,48 @@ function positionAndRevealMenu(w: number, h: number): void {
   ensureChildVisible(menuWin, CORNER_ROUND)
   menuWin.setIgnoreMouseEvents(false)
   setWinOpacity(menuWin, 1)
-  menuWin.focus()
+  if (isInitial) {
+    syncFsTopmost()
+    menuWin.focus()
+  }
 }
 
 // ------------------------------------------------ Fullscreen / Maximize ----
 
-function syncFsTopmost(): void {
+function syncFsTopmost(forceFsTop = false): void {
   if (!mainWin || mainWin.isDestroyed()) return
-  const anyFocused = allWindows().some(w => w.isFocused())
+  const anyFocused = forceFsTop || allWindows().some(w => w.isFocused())
   const shouldTop = Boolean(preFsBounds && anyFocused) || (!preFsBounds && settings.alwaysOnTop)
-  mainWin.setAlwaysOnTop(shouldTop, preFsBounds ? 'screen-saver' : 'normal')
+  const level = shouldTop && preFsBounds ? 'screen-saver' : 'normal'
+  const childEntries: Array<[BrowserWindow | null, boolean]> = [
+    [rightPanelWin, rightOpen],
+    [oscWin, oscShown],
+    [settingsWin, settingsOpen],
+    [menuWin, menuOpen]
+  ]
+
+  if (shouldTop) {
+    mainWin.setAlwaysOnTop(true, level)
+    for (const [child, active] of childEntries) {
+      if (!child || child.isDestroyed()) continue
+      if (active) {
+        child.setAlwaysOnTop(true, level)
+      } else {
+        child.setAlwaysOnTop(false)
+        setWindowTopmost(child, false)
+      }
+    }
+  } else {
+    // Clear Win32 WS_EX_TOPMOST on all owned children first so none stay orphaned above other apps
+    for (let i = childEntries.length - 1; i >= 0; i--) {
+      const child = childEntries[i][0]
+      if (!child || child.isDestroyed()) continue
+      child.setAlwaysOnTop(false)
+      setWindowTopmost(child, false)
+    }
+    mainWin.setAlwaysOnTop(false)
+    setWindowTopmost(mainWin, false)
+  }
 }
 
 function rememberNormalBounds(): void {
@@ -858,13 +993,13 @@ function toggleFullscreen(): void {
     fsWasMaximized = false
     state.fullscreen = false
     state.maximized = wasMax
-    mainWin.setAlwaysOnTop(settings.alwaysOnTop, 'normal')
     setCornerPreference(mainWin, CORNER_DEFAULT)
     mainWin.setBounds(target)
     if (rightOpen && rightPanelWin && !rightPanelWin.isDestroyed()) {
       childCorners.set(rightPanelWin, CORNER_ROUND)
       setCornerPreference(rightPanelWin, CORNER_ROUND)
     }
+    syncFsTopmost(false)
     layoutAllChildren()
   } else {
     fsWasMaximized = isMaxed()
@@ -877,7 +1012,7 @@ function toggleFullscreen(): void {
       childCorners.set(rightPanelWin, CORNER_DONOTROUND)
       setCornerPreference(rightPanelWin, CORNER_DONOTROUND)
     }
-    syncFsTopmost()
+    syncFsTopmost(true)
     layoutAllChildren()
     hideOsc(true)
   }
@@ -920,7 +1055,7 @@ function startBoost(dir: 'forward' | 'backward'): void {
     stepGraceUntil = 0
     if (state.eofReached) {
       state.eofReached = false
-      void mpv.command(['seek', 0, 'absolute'])
+      void mpv.command(['seek', 0, 'absolute']).catch(() => {})
     }
     mpv.setProperty('speed', rate)
     if (boostSavedPause) {
@@ -1063,19 +1198,14 @@ function populatePlaylistDurations(): void {
   }
 }
 
-function saveCurrentResume(): void {
-  if (!settings.resumePlayback || !state.hasMedia || !state.path) return
-  saveResumePosition(state.path, state.timePos, state.duration)
-}
-
 function loadPlaylistItem(index: number): void {
   if (index < 0 || index >= state.playlist.length) return
   stopBoost()
   resetSeekAcc()
+  resetSeekState()
   stepPending = []
   stepGraceUntil = 0
   clearFrameOsd(true)
-  saveCurrentResume()
   const item = state.playlist[index]
   state.playlistIndex = index
   state.path = item.path
@@ -1100,7 +1230,6 @@ function loadPlaylistItem(index: number): void {
   lastFittedPath = ''
   lastFittedAspect = 0
 
-  pendingResumeSec = settings.resumePlayback ? getResumePosition(item.path) : 0
   mpv?.setProperty('video-crop', '')
   mpv?.setProperty('speed', 1)
   mpv?.setProperty('pause', false)
@@ -1108,14 +1237,14 @@ function loadPlaylistItem(index: number): void {
   void thumbs.syncFile(item.path)
 
   showOsc(OSC_OPEN_PEEK_MS)
-  sendSafe(mainWin, 'ui:title-peek', TITLE_OPEN_PEEK_MS)
+  if (!rightOpen) sendSafe(mainWin, 'ui:title-peek', TITLE_OPEN_PEEK_MS)
   broadcastState()
 
-  if (!settingsOpen && !menuOpen) {
+  if (!settingsOpen && !menuOpen && !rightOpen) {
     needsInitialFocus = true
     focusMain()
     setTimeout(() => {
-      if (needsInitialFocus && !settingsOpen && !menuOpen) focusMain()
+      if (needsInitialFocus && !settingsOpen && !menuOpen && !rightOpen) focusMain()
     }, 160)
   }
 }
@@ -1123,10 +1252,10 @@ function loadPlaylistItem(index: number): void {
 function returnToEmptyState(): void {
   stopBoost()
   resetSeekAcc()
+  resetSeekState()
   stepPending = []
   stepGraceUntil = 0
   clearFrameOsd(true)
-  saveCurrentResume()
   state.hasMedia = false
   state.path = ''
   state.filename = ''
@@ -1159,7 +1288,7 @@ function openPaths(inputPaths: string[], mode: 'replace' | 'append' = 'replace')
   if (!inputPaths.length) return
 
   if (state.hasMedia && inputPaths.length === 1 && isSubFile(inputPaths[0])) {
-    void mpv?.command(['sub-add', inputPaths[0], 'select'])
+    void mpv?.command(['sub-add', inputPaths[0], 'select']).catch(() => {})
     showOsd({ kind: 'text', text: tr('toast.subLoaded') })
     focusMain()
     return
@@ -1178,10 +1307,10 @@ function openPaths(inputPaths: string[], mode: 'replace' | 'append' = 'replace')
   }
 
   if (mode === 'replace') {
-    const files =
-      singleTarget && settings.scanFolder
-        ? scanSiblingVideos(singleTarget)
-        : collectMediaFromPaths(inputPaths).sort((a, b) => naturalCompare(basename(a), basename(b)))
+    // Always auto-queue sibling videos in natural order when opening a single file
+    const files = singleTarget
+      ? scanSiblingVideos(singleTarget)
+      : collectMediaFromPaths(inputPaths).sort((a, b) => naturalCompare(basename(a), basename(b)))
 
     if (!files.length) return
     state.playlist = files.map(p => ({ path: p, name: cleanFileName(p) }))
@@ -1281,7 +1410,6 @@ async function trashPlaylistIndex(idx: number): Promise<void> {
   const wasCurrent = idx === state.playlistIndex
 
   try {
-    clearResumePosition(target.path)
     const nextList = state.playlist.filter((_, i) => i !== idx)
     state.playlist = nextList
 
@@ -1369,9 +1497,8 @@ function applySubtitleBrightness(pct: number): void {
 function applySettingsToMpv(): void {
   if (!mpv?.isConnected) return
   mpv.setProperty('hwdec', settings.hwdec)
-  mpv.setProperty('sub-auto', settings.autoLoadSubs ? 'fuzzy' : 'no')
-  mpv.setProperty('alang', settings.prefAudioLang || '')
-  mpv.setProperty('slang', settings.prefSubLang || '')
+  // Always auto-load matching external subtitles
+  mpv.setProperty('sub-auto', 'fuzzy')
 }
 
 // ------------------------------------------------------------------ mpv ----
@@ -1410,35 +1537,58 @@ function startMpv(): void {
 
   mpv.on('mpv-event', (ev: string) => {
     if (ev === 'file-loaded') {
-      if (pendingResumeSec > 0) {
-        const sec = pendingResumeSec
-        pendingResumeSec = 0
-        void mpv?.command(['seek', sec, 'absolute'])
-        showOsd({ kind: 'text', text: tr('toast.resumed', { time: fmtShortTime(sec) }) }, 1800)
-      }
-      if (needsInitialFocus && !settingsOpen && !menuOpen) {
+      if (needsInitialFocus && !settingsOpen && !menuOpen && !rightOpen) {
         focusMain()
       }
     } else if (ev === 'video-reconfig') {
-      if (needsInitialFocus && !settingsOpen && !menuOpen) {
+      if (needsInitialFocus && !settingsOpen && !menuOpen && !rightOpen) {
         needsInitialFocus = false
         focusMain()
+      }
+    } else if (ev === 'playback-restart') {
+      if (!queuedSeek && !seekInFlight) {
+        mpvSeeking = false
+        pendingSeekTarget = null
+        pendingSeekUntil = 0
       }
     }
   })
 
   mpv.on('property', (name: string, data: unknown) => {
     // High-frequency tick properties: never serialize full playlist/tracks!
+    if (name === 'seeking') {
+      const wasSeeking = mpvSeeking
+      mpvSeeking = Boolean(data)
+      if (wasSeeking && !mpvSeeking && !queuedSeek && !seekInFlight) {
+        const hadPending = pendingSeekTarget !== null
+        pendingSeekTarget = null
+        pendingSeekUntil = 0
+        // Sync the actual landed position once (critical when paused or after keyframe fallback)
+        if (hadPending && state.hasMedia && mpv?.isConnected) {
+          void mpv
+            .command(['get_property', 'time-pos'])
+            .then(pos => {
+              if (typeof pos === 'number' && isFinite(pos) && pendingSeekTarget === null) {
+                state.timePos = pos
+                emitTimeTick(true)
+              }
+            })
+            .catch(() => {})
+        }
+      }
+      return
+    }
     if (name === 'time-pos') {
       if (typeof data === 'number' && isFinite(data)) {
+        if (pendingSeekTarget !== null && (mpvSeeking || seekInFlight || Date.now() < pendingSeekUntil)) {
+          // Suppress stale pre-seek ticks until mpv lands near the requested position
+          if (Math.abs(data - pendingSeekTarget) > 2.5) return
+          pendingSeekTarget = null
+          pendingSeekUntil = 0
+        }
         state.timePos = data
         emitTimeTick(state.pause)
         if (frameOsdActive && !stepInFlight) pushFrameOsd(false)
-        const now = Date.now()
-        if (now - lastPosSave > 5000) {
-          lastPosSave = now
-          saveCurrentResume()
-        }
       }
       return
     }
@@ -1460,8 +1610,7 @@ function startMpv(): void {
             return
           }
           state.pause = data
-          if (data) saveCurrentResume()
-          else clearFrameOsd(true)
+          if (!data) clearFrameOsd(true)
           emitTimeTick(true)
         }
         break
@@ -1562,7 +1711,17 @@ function startMpv(): void {
           state.eofReached = data
           if (data && state.hasMedia) {
             stopBoost()
-            saveCurrentResume()
+            if (state.repeatMode === 'one') {
+              // Seamless single-file loop without reloading or flashing overlays
+              state.eofReached = false
+              state.pause = false
+              state.timePos = 0
+              void mpv?.command(['seek', 0, 'absolute']).catch(() => {})
+              mpv?.setProperty('pause', false)
+              emitTimeTick(true)
+              broadcastState()
+              return
+            }
             const next = nextIndex(true)
             if (next >= 0) {
               loadPlaylistItem(next)
@@ -1587,6 +1746,8 @@ function startMpv(): void {
 
 function createWindows(): void {
   const mem = getWindowMemory()
+  state.repeatMode = mem.repeatMode
+  rightPanelCustomW = mem.rightPanelWidth
   const icon = resolveIconPath()
 
   mainWin = new BrowserWindow({
@@ -1596,6 +1757,7 @@ function createWindows(): void {
     minWidth: WIN_MIN_W,
     minHeight: WIN_MIN_H,
     frame: false,
+    backgroundColor: '#00000000',
     backgroundMaterial: 'acrylic',
     show: false,
     title: 'Plain Frame',
@@ -1607,7 +1769,7 @@ function createWindows(): void {
   })
 
   mainWin.webContents.once('did-finish-load', () => {
-    if (mainWin && !mainWin.isDestroyed()) removeBorderLine(mainWin)
+    applyWindowChrome(mainWin)
   })
   loadWindowUrl(mainWin, 'win=main')
 
@@ -1621,6 +1783,7 @@ function createWindows(): void {
     minHeight: 0,
     frame: false,
     transparent: false,
+    backgroundColor: '#00000000',
     backgroundMaterial: 'acrylic',
     resizable: true,
     movable: false,
@@ -1634,7 +1797,8 @@ function createWindows(): void {
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: false
     }
   })
   oscWin.on('will-resize', e => e.preventDefault())
@@ -1651,12 +1815,13 @@ function createWindows(): void {
 
   // Full-Height Right Acrylic Media Sidebar (Playlist | Audio & Subtitles)
   rightPanelWin = new BrowserWindow({
-    width: RIGHT_PANEL_MAX_W,
+    width: rightPanelCustomW,
     height: 540,
     minWidth: 0,
     minHeight: 0,
     frame: false,
     transparent: false,
+    backgroundColor: '#00000000',
     backgroundMaterial: 'acrylic',
     resizable: true,
     movable: false,
@@ -1670,10 +1835,40 @@ function createWindows(): void {
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: false
     }
   })
-  rightPanelWin.on('will-resize', e => e.preventDefault())
+  rightPanelWin.on('will-resize', (e, _newBounds, details) => {
+    if (!rightOpen || details?.edge !== 'left') {
+      e.preventDefault()
+    }
+  })
+  rightPanelWin.on('resize', () => {
+    if (layingOutRight || !rightOpen || !rightPanelWin || rightPanelWin.isDestroyed()) return
+    const w = rightPanelWin.getBounds().width
+    if (w >= RIGHT_PANEL_MIN_W && w <= RIGHT_PANEL_MAX_W) {
+      rightPanelCustomW = w
+      if (oscShown && !oscSyncTimer) {
+        oscSyncTimer = setTimeout(() => {
+          oscSyncTimer = null
+          if (oscShown) layoutOsc()
+        }, 32)
+      }
+    }
+  })
+  rightPanelWin.on('resized', () => {
+    if (oscSyncTimer) {
+      clearTimeout(oscSyncTimer)
+      oscSyncTimer = null
+    }
+    if (!rightOpen || !rightPanelWin || rightPanelWin.isDestroyed()) return
+    const w = rightPanelWin.getBounds().width
+    rightPanelCustomW = Math.max(RIGHT_PANEL_MIN_W, Math.min(RIGHT_PANEL_MAX_W, w))
+    layoutRightPanel()
+    if (oscShown) layoutOsc()
+    saveWindowMemory({ rightPanelWidth: rightPanelCustomW })
+  })
   rightPanelWin.webContents.once('did-finish-load', () => {
     if (rightPanelWin && !rightPanelWin.isDestroyed()) {
       schedulePrewarm(rightPanelWin, rightPanelCorner(), () => rightOpen)
@@ -1690,6 +1885,7 @@ function createWindows(): void {
     minHeight: 0,
     frame: false,
     transparent: false,
+    backgroundColor: '#00000000',
     backgroundMaterial: 'acrylic',
     resizable: true,
     movable: false,
@@ -1703,10 +1899,17 @@ function createWindows(): void {
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false
+      sandbox: false,
+      backgroundThrottling: false
     }
   })
-  settingsWin.on('will-resize', e => e.preventDefault())
+  settingsWin.on('resize', () => {
+    if (!settingsOpen || !settingsWin || settingsWin.isDestroyed()) return
+    const b = settingsWin.getBounds()
+    if (b.width >= SETTINGS_MIN_W && b.height >= SETTINGS_MIN_H) {
+      settingsSize = { w: b.width, h: b.height }
+    }
+  })
   settingsWin.webContents.once('did-finish-load', () => {
     if (settingsWin && !settingsWin.isDestroyed()) {
       schedulePrewarm(settingsWin, CORNER_ROUND, () => settingsOpen)
@@ -1722,6 +1925,7 @@ function createWindows(): void {
     minHeight: 0,
     frame: false,
     transparent: false,
+    backgroundColor: '#00000000',
     backgroundMaterial: 'acrylic',
     resizable: true,
     movable: false,
@@ -1743,7 +1947,7 @@ function createWindows(): void {
     if (menuWin && !menuWin.isDestroyed()) schedulePrewarm(menuWin, CORNER_ROUND, () => menuOpen)
   })
   menuWin.on('blur', () => {
-    if (menuOpen) closeContextMenu()
+    if (menuOpen && Date.now() - menuOpenedAt > 80) closeContextMenu()
   })
   loadWindowUrl(menuWin, 'win=menu')
 
@@ -1784,12 +1988,12 @@ function createWindows(): void {
     if (!mainWin || mainWin.isDestroyed()) return
     mainWin.show()
     mainWindowShown = true
-    removeBorderLine(mainWin)
+    applyWindowChrome(mainWin)
     lastNormalBounds = mainWin.getBounds()
     while (pendingPrewarms.length > 0) pendingPrewarms.shift()?.()
     if (settings.alwaysOnTop) {
       state.alwaysOnTop = true
-      mainWin.setAlwaysOnTop(true, 'normal')
+      syncFsTopmost()
     }
     startMpv()
   })
@@ -1809,11 +2013,11 @@ function createWindows(): void {
       ensureChildVisible(settingsWin, CORNER_ROUND)
       setWinOpacity(settingsWin, 1)
     }
+    syncFsTopmost()
   })
 
   mainWin.on('close', () => {
     stopBoost()
-    saveCurrentResume()
     if (lastNormalBounds) {
       saveWindowMemory({
         x: lastNormalBounds.x,
@@ -1943,7 +2147,7 @@ function registerIpc(): void {
   ipcMain.handle('settings:set', (_ev, key: keyof Settings, value: Settings[keyof Settings]) => {
     settings = updateSetting(key, value as never)
     broadcastAll('settings:changed', settings)
-    if (key === 'hwdec' || key === 'autoLoadSubs' || key === 'prefAudioLang' || key === 'prefSubLang') {
+    if (key === 'hwdec') {
       applySettingsToMpv()
     }
     if (key === 'alwaysOnTop') {
@@ -1979,7 +2183,7 @@ function registerIpc(): void {
       ]
     })
     if (!res.canceled && res.filePaths[0]) {
-      void mpv?.command(['sub-add', res.filePaths[0], 'select'])
+      void mpv?.command(['sub-add', res.filePaths[0], 'select']).catch(() => {})
       showOsd({ kind: 'text', text: tr('toast.subLoaded') })
     }
   })
@@ -2010,7 +2214,7 @@ function registerIpc(): void {
       clearFrameOsd(false)
       state.eofReached = false
       state.pause = false
-      void mpv.command(['seek', 0, 'absolute'])
+      void mpv.command(['seek', 0, 'absolute']).catch(() => {})
       mpv.setProperty('pause', false)
       scheduleOscHide()
       showOsd({ kind: 'text', text: tr('toast.playing') }, 900)
@@ -2038,7 +2242,7 @@ function registerIpc(): void {
       clearFrameOsd(false)
       if (state.eofReached) {
         state.eofReached = false
-        void mpv?.command(['seek', 0, 'absolute'])
+        void mpv?.command(['seek', 0, 'absolute']).catch(() => {})
       }
     }
     state.pause = paused
@@ -2047,17 +2251,24 @@ function registerIpc(): void {
     broadcastState()
   })
 
-  ipcMain.on('mpv:seek', (_ev, sec: number) => {
-    if (!state.hasMedia) return
+  ipcMain.on('mpv:seek', (_ev, sec: number, fast = false) => {
+    if (!state.hasMedia || !isFinite(sec)) return
     resetSeekAcc()
     state.eofReached = false
-    void mpv?.command(['seek', Math.max(0, sec), 'absolute'])
+    const maxSec = state.duration > 0.5 ? state.duration - 0.1 : Math.max(0, state.duration)
+    const target = Math.max(0, maxSec > 0 ? Math.min(maxSec, sec) : sec)
+    pendingSeekTarget = target
+    pendingSeekUntil = Date.now() + 2500
+    state.timePos = target
+    emitTimeTick(true)
+    queuedSeek = { target, fast: Boolean(fast) }
+    void drainSeekQueue()
   })
 
   ipcMain.on('mpv:seek-by', (_ev, delta: number, exact: boolean, showHint: boolean) => {
     if (!state.hasMedia) return
     state.eofReached = false
-    void mpv?.command(['seek', delta, exact ? 'relative+exact' : 'relative'])
+    void mpv?.command(['seek', delta, exact ? 'relative+exact' : 'relative']).catch(() => {})
     if (showHint) {
       const sameDir = seekAccTimer !== null && Math.sign(delta) === Math.sign(seekAccDelta)
       seekAccDelta = sameDir ? seekAccDelta + delta : delta
@@ -2268,6 +2479,7 @@ function registerIpc(): void {
   })
   ipcMain.on('playlist:repeat', (_ev, mode: RepeatMode) => {
     state.repeatMode = mode
+    saveWindowMemory({ repeatMode: mode })
     broadcastState()
   })
   ipcMain.on('playlist:shuffle', () => {
@@ -2353,17 +2565,6 @@ function registerIpc(): void {
     rememberNormalBounds()
   })
 
-  ipcMain.on('ui:title-visible', (_ev, visible: boolean) => {
-    mainTitleVisible = Boolean(visible)
-    sendSafe(rightPanelWin, 'ui:title-visible', mainTitleVisible)
-  })
-  ipcMain.on('ui:title-overlay-hover', (_ev, hovered: boolean) => {
-    sendSafe(mainWin, 'ui:title-overlay-hover', Boolean(hovered))
-  })
-  ipcMain.on('ui:title-overlay-drag', (_ev, dragging: boolean) => {
-    sendSafe(mainWin, 'ui:title-overlay-drag', Boolean(dragging))
-  })
-
   ipcMain.on('ui:toggle-right', (_ev, tab?: RightPanelTab) => {
     if (!state.hasMedia) return
     const rTab = tab === 'tracks' || tab === 'playlist' ? tab : undefined
@@ -2375,9 +2576,31 @@ function registerIpc(): void {
     if (rTab) rightTab = rTab
     setRightVisible(!rightOpen)
   })
+  ipcMain.on('ui:close-right', () => {
+    if (rightOpen) setRightVisible(false)
+  })
   ipcMain.on('ui:right-tab', (_ev, tab: RightPanelTab) => {
     rightTab = tab
     broadcastPanelState()
+  })
+  ipcMain.on('right:resize-start', () => {
+    if (!rightPanelWin || rightPanelWin.isDestroyed() || !rightOpen) return
+    rightResizeOrigin = { startW: rightPanelWidth() }
+  })
+  ipcMain.on('right:resize-to', (_ev, dx: number) => {
+    if (!rightPanelWin || rightPanelWin.isDestroyed() || !rightResizeOrigin || !rightOpen || !mainWin || mainWin.isDestroyed()) return
+    const b = mainWin.getBounds()
+    const maxAllowed = Math.max(RIGHT_PANEL_MIN_W, Math.min(RIGHT_PANEL_MAX_W, Math.floor(b.width * 0.48)))
+    const nextW = Math.round(Math.max(RIGHT_PANEL_MIN_W, Math.min(maxAllowed, rightResizeOrigin.startW - dx)))
+    if (nextW === rightPanelCustomW) return
+    rightPanelCustomW = nextW
+    layoutRightPanel()
+    if (oscShown) layoutOsc()
+  })
+  ipcMain.on('right:resize-end', () => {
+    if (!rightResizeOrigin) return
+    rightResizeOrigin = null
+    saveWindowMemory({ rightPanelWidth: rightPanelCustomW })
   })
   ipcMain.on('ui:toggle-settings', (_ev, tab?: SettingsTab) => {
     const sTab = tab === 'settings' || tab === 'shortcuts' || tab === 'about' ? tab : undefined
@@ -2412,6 +2635,40 @@ function registerIpc(): void {
   })
   ipcMain.on('settings:drag-end', () => {
     settingsDragOrigin = null
+  })
+  ipcMain.on('settings:resize-start', (_ev, edge: string) => {
+    if (!settingsWin || settingsWin.isDestroyed() || !settingsOpen) return
+    settingsResizeOrigin = { edge, bounds: settingsWin.getBounds() }
+  })
+  ipcMain.on('settings:resize-to', (_ev, dx: number, dy: number) => {
+    if (!settingsWin || settingsWin.isDestroyed() || !settingsResizeOrigin || !settingsOpen) return
+    const { edge, bounds: b } = settingsResizeOrigin
+    let { x, y, width, height } = b
+    if (edge.includes('e')) {
+      width = Math.max(SETTINGS_MIN_W, b.width + dx)
+    } else if (edge.includes('w')) {
+      const nextW = Math.max(SETTINGS_MIN_W, b.width - dx)
+      x = b.x + (b.width - nextW)
+      width = nextW
+    }
+    if (edge.includes('s')) {
+      height = Math.max(SETTINGS_MIN_H, b.height + dy)
+    } else if (edge.includes('n')) {
+      const nextH = Math.max(SETTINGS_MIN_H, b.height - dy)
+      y = b.y + (b.height - nextH)
+      height = nextH
+    }
+    const nextBounds = {
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.round(width),
+      height: Math.round(height)
+    }
+    settingsSize = { w: nextBounds.width, h: nextBounds.height }
+    settingsWin.setBounds(nextBounds)
+  })
+  ipcMain.on('settings:resize-end', () => {
+    settingsResizeOrigin = null
   })
   ipcMain.on('ui:close-panels', () => {
     if (settingsOpen) setSettingsVisible(false)
@@ -2487,6 +2744,7 @@ app.on('second-instance', (_ev, argv) => {
 })
 
 app.whenReady().then(() => {
+  nativeTheme.themeSource = 'dark'
   pendingStartupFiles = extractArgFiles(process.argv)
   registerIpc()
   createWindows()

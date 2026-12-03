@@ -1,7 +1,7 @@
 {
   "name": "plain-frame",
   "productName": "Plain Frame",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Minimal monochrome frosted-glass local media player for Windows 11 powered by mpv",
   "author": "Plain Frame",
   "main": "out/main/index.js",

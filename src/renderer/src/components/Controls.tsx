@@ -24,8 +24,12 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
   const firstVol = useRef(true)
   const seekRef = useRef<HTMLDivElement>(null)
   const pointerScrub = useRef(false)
+  const didDrag = useRef(false)
+  const downX = useRef(0)
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const settleTarget = useRef<number | null>(null)
   const lastSeekSent = useRef(0)
-  const pendingSeek = useRef<number | null>(null)
+  const pendingSeek = useRef<{ sec: number; fast: boolean } | null>(null)
   const throttleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const dur = state.duration > 0 ? state.duration : 0
@@ -39,6 +43,14 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
   const canNext =
     state.playlist.length > 1 &&
     (state.repeatMode === 'all' || state.shuffle || state.playlistIndex < state.playlist.length - 1)
+
+  const clearSettle = (): void => {
+    settleTarget.current = null
+    if (settleTimer.current) {
+      clearTimeout(settleTimer.current)
+      settleTimer.current = null
+    }
+  }
 
   const showVolNum = (): void => {
     setVolShow(true)
@@ -54,10 +66,22 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
     showVolNum()
   }, [state.volume, state.mute])
 
+  // Clear post-click optimistic hold once mpv's reported timePos reaches the seek target
   useEffect(() => {
+    if (!pointerScrub.current && settleTarget.current !== null) {
+      if (Math.abs(state.timePos - settleTarget.current) < 2.5) {
+        clearSettle()
+        setScrubPos(null)
+      }
+    }
+  }, [state.timePos])
+
+  useEffect(() => {
+    clearSettle()
     setScrubPos(null)
     if (pointerScrub.current) {
       pointerScrub.current = false
+      didDrag.current = false
       window.pf.oscScrubbing(false)
     }
   }, [state.path])
@@ -66,6 +90,8 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
     const onBlur = (): void => {
       if (pointerScrub.current) {
         pointerScrub.current = false
+        didDrag.current = false
+        clearSettle()
         setScrubPos(null)
       }
       window.pf.oscScrubbing(false)
@@ -75,6 +101,7 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
       window.removeEventListener('blur', onBlur)
       if (throttleTimer.current) clearTimeout(throttleTimer.current)
       if (volTimer.current) clearTimeout(volTimer.current)
+      clearSettle()
     }
   }, [])
 
@@ -90,7 +117,7 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
     return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * dur
   }
 
-  const sendThrottledSeek = (sec: number, immediate = false): void => {
+  const sendThrottledSeek = (sec: number, immediate = false, fast = false): void => {
     const now = Date.now()
     if (immediate || now - lastSeekSent.current >= SCRUB_THROTTLE_MS) {
       if (throttleTimer.current) {
@@ -99,30 +126,52 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
       }
       pendingSeek.current = null
       lastSeekSent.current = now
-      window.pf.seek(sec)
+      window.pf.seek(sec, fast)
     } else {
-      pendingSeek.current = sec
+      pendingSeek.current = { sec, fast }
       if (!throttleTimer.current) {
         const wait = SCRUB_THROTTLE_MS - (now - lastSeekSent.current)
         throttleTimer.current = setTimeout(() => {
           throttleTimer.current = null
           if (pendingSeek.current !== null) {
-            const target = pendingSeek.current
+            const req = pendingSeek.current
             pendingSeek.current = null
             lastSeekSent.current = Date.now()
-            window.pf.seek(target)
+            window.pf.seek(req.sec, req.fast)
           }
         }, wait)
       }
     }
   }
 
+  const onSeekDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (e.button !== 0 || dur <= 0) return
+    e.preventDefault()
+    clearSettle()
+    pointerScrub.current = true
+    didDrag.current = false
+    downX.current = e.clientX
+    window.pf.oscScrubbing(true)
+    window.pf.thumbHide()
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      /* ignore */
+    }
+    const target = timeAt(e.clientX)
+    setScrubPos(target)
+    // Immediate single seek on click; if user holds & drags, move events switch to fast keyframe scrub
+    sendThrottledSeek(target, true, false)
+  }
+
   const onSeekMove = (e: ReactPointerEvent<HTMLDivElement>): void => {
-    if (pointerScrub.current || e.buttons !== 0) {
+    if (pointerScrub.current) {
       window.pf.thumbHide()
+      if (!didDrag.current && Math.abs(e.clientX - downX.current) < 3) return
+      didDrag.current = true
       const target = timeAt(e.clientX)
       setScrubPos(target)
-      sendThrottledSeek(target, false)
+      sendThrottledSeek(target, false, true)
       return
     }
     if (dur <= 0) return
@@ -131,13 +180,28 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
 
   const finishScrub = (finalClientX?: number): void => {
     if (!pointerScrub.current) return
+    const wasDragging = didDrag.current
     pointerScrub.current = false
+    didDrag.current = false
     window.pf.oscScrubbing(false)
     if (finalClientX !== undefined) {
       const target = timeAt(finalClientX)
-      sendThrottledSeek(target, true)
+      setScrubPos(target)
+      settleTarget.current = target
+      if (settleTimer.current) clearTimeout(settleTimer.current)
+      settleTimer.current = setTimeout(() => {
+        settleTimer.current = null
+        settleTarget.current = null
+        setScrubPos(null)
+      }, 1500)
+      // Only send a final exact seek if the user actually dragged; a pure click already sent it on pointerdown!
+      if (wasDragging) {
+        sendThrottledSeek(target, true, false)
+      }
+    } else {
+      clearSettle()
+      setScrubPos(null)
     }
-    setScrubPos(null)
   }
 
   const curFrame =
@@ -264,7 +328,19 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
         <div
           className="seek-wrap"
           ref={seekRef}
+          onPointerDown={onSeekDown}
           onPointerMove={onSeekMove}
+          onPointerUp={e => {
+            try {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId)
+              }
+            } catch {
+              /* ignore */
+            }
+            finishScrub(e.clientX)
+          }}
+          onPointerCancel={() => finishScrub()}
           onPointerLeave={() => {
             if (!pointerScrub.current) window.pf.thumbHide()
           }}
@@ -276,27 +352,9 @@ export default function Controls({ state, rightOpen, settingsOpen }: Props) {
             max={dur}
             step={0.05}
             value={displayPos}
+            readOnly
+            tabIndex={-1}
             style={{ ['--fill' as string]: `${seekPct}%` }}
-            onChange={e => {
-              if (pointerScrub.current) return
-              window.pf.seek(Number(e.target.value))
-            }}
-            onPointerDown={e => {
-              pointerScrub.current = true
-              window.pf.oscScrubbing(true)
-              window.pf.thumbHide()
-              e.currentTarget.setPointerCapture(e.pointerId)
-              const target = timeAt(e.clientX)
-              setScrubPos(target)
-              sendThrottledSeek(target, true)
-            }}
-            onPointerUp={e => {
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                e.currentTarget.releasePointerCapture(e.pointerId)
-              }
-              finishScrub(e.clientX)
-            }}
-            onPointerCancel={() => finishScrub()}
           />
         </div>
         {Math.abs(state.speed - 1) > 0.01 && <span className="osc-speed">{+state.speed.toFixed(2)}×</span>}

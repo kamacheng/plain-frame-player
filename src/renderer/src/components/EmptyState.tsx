@@ -6,7 +6,9 @@ export default function EmptyState() {
   return (
     <div
       className="empty-state"
-      onPointerDown={() => window.pf.closeContextMenu()}
+      onPointerDown={e => {
+        if (e.button === 0) window.pf.closeContextMenu()
+      }}
       onContextMenu={e => {
         e.preventDefault()
         window.pf.showContextMenu(e.screenX, e.screenY)

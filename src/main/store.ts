@@ -1,9 +1,9 @@
-// Settings, window geometry/volume persistence, and silent per-file resume positions.
-// By design, NO playback history list is stored or exposed.
+// Minimal settings and window geometry/volume/repeat persistence.
+// Pure local & stateless by design: NO playback history or resume positions are recorded.
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { DEFAULT_SETTINGS, type Settings } from '@shared/types'
+import { DEFAULT_SETTINGS, type RepeatMode, type Settings } from '@shared/types'
 
 interface WindowMemory {
   width: number
@@ -12,6 +12,8 @@ interface WindowMemory {
   y?: number
   volume: number
   mute: boolean
+  repeatMode: RepeatMode
+  rightPanelWidth: number
 }
 
 interface StoredData {
@@ -23,20 +25,15 @@ const DEFAULT_WINDOW: WindowMemory = {
   width: 1120,
   height: 660,
   volume: 100,
-  mute: false
+  mute: false,
+  repeatMode: 'off',
+  rightPanelWidth: 296
 }
 
-const MAX_RESUME_ENTRIES = 400
-
 let dataCache: StoredData | null = null
-let positionsCache: Record<string, number> | null = null
 
 function settingsPath(): string {
   return join(app.getPath('userData'), 'settings.json')
-}
-
-function positionsPath(): string {
-  return join(app.getPath('userData'), 'positions.json')
 }
 
 function readJson<T>(file: string, fallback: T): T {
@@ -62,13 +59,36 @@ function clampVolume(v: unknown): number {
   return Math.max(0, Math.min(100, n))
 }
 
+function clampSidebarWidth(v: unknown): number {
+  const n = typeof v === 'number' && isFinite(v) ? Math.round(v) : 296
+  return Math.max(248, Math.min(480, n))
+}
+
+function sanitizeRepeatMode(v: unknown): RepeatMode {
+  return v === 'all' || v === 'one' ? v : 'off'
+}
+
+function sanitizeSettings(raw?: Partial<Settings>): Settings {
+  const merged = { ...DEFAULT_SETTINGS, ...(raw ?? {}) }
+  return {
+    frostStrength: merged.frostStrength,
+    longPressSpeed: merged.longPressSpeed,
+    screenshotDir: merged.screenshotDir,
+    hwdec: merged.hwdec,
+    uiLanguage: merged.uiLanguage,
+    alwaysOnTop: merged.alwaysOnTop
+  }
+}
+
 function loadData(): StoredData {
   if (!dataCache) {
     const raw = readJson<Partial<StoredData>>(settingsPath(), {})
     const mergedWin = { ...DEFAULT_WINDOW, ...(raw.window ?? {}) }
     mergedWin.volume = clampVolume(mergedWin.volume)
+    mergedWin.repeatMode = sanitizeRepeatMode(mergedWin.repeatMode)
+    mergedWin.rightPanelWidth = clampSidebarWidth(mergedWin.rightPanelWidth)
     dataCache = {
-      settings: { ...DEFAULT_SETTINGS, ...(raw.settings ?? {}) },
+      settings: sanitizeSettings(raw.settings),
       window: mergedWin
     }
   }
@@ -94,53 +114,7 @@ export function saveWindowMemory(patch: Partial<WindowMemory>): void {
   const d = loadData()
   d.window = { ...d.window, ...patch }
   d.window.volume = clampVolume(d.window.volume)
+  d.window.repeatMode = sanitizeRepeatMode(d.window.repeatMode)
+  d.window.rightPanelWidth = clampSidebarWidth(d.window.rightPanelWidth)
   writeJson(settingsPath(), d)
-}
-
-function loadPositions(): Record<string, number> {
-  if (!positionsCache) {
-    positionsCache = readJson<Record<string, number>>(positionsPath(), {})
-  }
-  return positionsCache
-}
-
-function normalizeKey(filePath: string): string {
-  return filePath.toLowerCase()
-}
-
-export function getResumePosition(filePath: string): number {
-  const pos = loadPositions()[normalizeKey(filePath)]
-  return typeof pos === 'number' && isFinite(pos) && pos > 0 ? pos : 0
-}
-
-export function saveResumePosition(filePath: string, pos: number, duration: number): void {
-  if (!filePath || !isFinite(pos) || !isFinite(duration) || duration <= 0) return
-  const map = loadPositions()
-  const key = normalizeKey(filePath)
-  // Clear when near start (<5s) or finished (>=95% or <10s remaining)
-  if (pos < 5 || pos >= duration * 0.95 || duration - pos < 10) {
-    if (key in map) {
-      delete map[key]
-      writeJson(positionsPath(), map)
-    }
-    return
-  }
-  // Keep insertion order so oldest entries can be pruned cleanly
-  delete map[key]
-  map[key] = Math.floor(pos)
-  const keys = Object.keys(map)
-  if (keys.length > MAX_RESUME_ENTRIES) {
-    for (const k of keys.slice(0, keys.length - MAX_RESUME_ENTRIES)) delete map[k]
-  }
-  writeJson(positionsPath(), map)
-}
-
-export function clearResumePosition(filePath: string): void {
-  if (!filePath) return
-  const map = loadPositions()
-  const key = normalizeKey(filePath)
-  if (key in map) {
-    delete map[key]
-    writeJson(positionsPath(), map)
-  }
 }

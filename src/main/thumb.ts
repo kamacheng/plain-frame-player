@@ -10,7 +10,7 @@ const THUMB_H = 162
 const TIME_H = 24
 const FLOAT_GAP = 10
 const TITLE = `PlainFrameThumb_${process.pid}`
-const MIN_SEEK_MS = 65
+const MIN_SEEK_MS = 90
 
 const GWL_EXSTYLE = -20
 const WS_EX_TOOLWINDOW = 0x00000080
@@ -56,6 +56,13 @@ const THUMB_ARGS = [
   '--volume=0',
   '--pause',
   '--force-window=immediate',
+  '--force-seekable=yes',
+  '--hr-seek=no',
+  '--cache=no',
+  '--demuxer-max-bytes=16MiB',
+  '--demuxer-max-back-bytes=4MiB',
+  '--demuxer-readahead-secs=0',
+  '--demuxer-lavf-buffersize=131072',
   '--border=no',
   '--title-bar=no',
   '--ontop',
@@ -248,13 +255,13 @@ export class ThumbnailService {
     this.lastSeekAt = Date.now()
     if (!this.hasFrame) {
       this.warming = true
-      this.mpv.command(['seek', t, 'absolute+exact']).catch(() => {})
+      this.mpv.command(['seek', t, 'absolute+keyframes']).catch(() => {})
       this.mpv.setProperty('pause', false)
       return
     }
     this.queuedT = null
     this.mpv.setProperty('pause', true)
-    this.mpv.command(['seek', t, 'absolute+exact']).catch(() => {})
+    this.mpv.command(['seek', t, 'absolute+keyframes']).catch(() => {})
     this.mpv.command(['show-text', fmtTime(t), 100000]).catch(() => {})
   }
 

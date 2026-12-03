@@ -10,11 +10,6 @@ export interface Settings {
   longPressSpeed: number
   screenshotDir: string
   hwdec: HwdecMode
-  scanFolder: boolean
-  resumePlayback: boolean
-  autoLoadSubs: boolean
-  prefAudioLang: string
-  prefSubLang: string
   uiLanguage: UiLanguage
   alwaysOnTop: boolean
 }
@@ -24,11 +19,6 @@ export const DEFAULT_SETTINGS: Settings = {
   longPressSpeed: 3,
   screenshotDir: '',
   hwdec: 'auto',
-  scanFolder: true,
-  resumePlayback: true,
-  autoLoadSubs: true,
-  prefAudioLang: '',
-  prefSubLang: '',
   uiLanguage: 'system',
   alwaysOnTop: false
 }

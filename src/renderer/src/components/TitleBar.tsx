@@ -7,7 +7,6 @@ interface Props {
   maximized: boolean
   playing?: boolean
   visible?: boolean
-  withSidebar?: boolean
   onHoverChange?: (hovered: boolean) => void
   onDragChange?: (dragging: boolean) => void
 }
@@ -18,7 +17,6 @@ export default function TitleBar({
   maximized,
   playing = false,
   visible = true,
-  withSidebar = false,
   onHoverChange,
   onDragChange
 }: Props) {
@@ -70,7 +68,7 @@ export default function TitleBar({
 
   return (
     <div
-      className={`titlebar${playing ? ' playing' : ''}${visible ? '' : ' hidden'}${withSidebar ? ' with-sidebar' : ''}`}
+      className={`titlebar${playing ? ' playing' : ''}${visible ? '' : ' hidden'}`}
       onPointerEnter={() => onHoverChange?.(true)}
       onPointerLeave={() => onHoverChange?.(false)}
     >
