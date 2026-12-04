@@ -117,10 +117,13 @@ public sealed partial class MainWindow : Window
     private RectInt32? _lastNormalBounds;
     private TimeFormat _timeFormat = TimeFormat.Time;
 
-    // Update check & Frost slider drag state
+    // Update check, Frost slider & shutdown state
     private bool _checkingUpdate;
     private UpdateCheckResult? _updateInfo;
     private bool _frostDragging;
+    private bool _shutdownStarted;
+
+    public Action? BeforeProcessExit { get; set; }
 
     public MainWindow(string[] startupFiles)
     {
@@ -157,6 +160,7 @@ public sealed partial class MainWindow : Window
         UpdateTitleBarVisibility(immediate: true);
 
         AppWindow.Changed += AppWindow_Changed;
+        AppWindow.Closing += (_, _) => PerformFastShutdown();
         Activated += MainWindow_Activated;
         Closed += MainWindow_Closed;
 
@@ -326,9 +330,25 @@ public sealed partial class MainWindow : Window
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        PerformFastShutdown();
+    }
+
+    private void PerformFastShutdown()
+    {
+        if (_shutdownStarted) return;
+        _shutdownStarted = true;
+
+        // 1. Instant (< 1ms) visual hide before any teardown so the window never freezes or spins on close
+        Win32Native.ShowWindow(_mainHwnd, Win32Native.SW_HIDE);
+        _videoHost.Hide();
+        _thumbs.Hide();
+
+        // 2. Restore cursor / display sleep & persist preferences
         SetCursorHidden(false);
         UpdateSleepPrevention(forceDisable: true);
-        StopBoost();
+        _boostActive = false;
+        _boostRunId++;
+
         if (_lastNormalBounds is { } b)
         {
             _store.Window.X = b.X;
@@ -341,12 +361,21 @@ public sealed partial class MainWindow : Window
         _store.Window.RightPanelWidth = (int)Math.Round(_rightPanelCustomW);
         _store.Save();
 
+        // 3. Release single-instance mutex immediately so reopening right away never collides
+        try { BeforeProcessExit?.Invoke(); } catch { }
+
         Win32Native.RemoveWindowSubclass(_mainHwnd, _subclassProc, SubclassId);
         _nativeDropTarget.Dispose();
-        _thumbs.Dispose();
-        _mpv.Dispose();
-        _videoHost.Dispose();
         _backdrop.Dispose();
+
+        // 4. Tear down both libmpv D3D11/WASAPI contexts off the UI thread with a hard 320ms budget
+        var cleanup = Task.Run(() =>
+        {
+            try { _thumbs.Dispose(); } catch { }
+            try { _mpv.Dispose(); } catch { }
+        });
+        cleanup.Wait(320);
+        Environment.Exit(0);
     }
 
     public void HandleExternalFiles(string[] files)

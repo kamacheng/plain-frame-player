@@ -29,6 +29,7 @@ public partial class App : Application
         }
 
         MainWin = new MainWindow(cliFiles);
+        MainWin.BeforeProcessExit = () => _singleInstance.Dispose();
         MainWin.Closed += (_, _) => _singleInstance.Dispose();
         _singleInstance.FilesReceived += files =>
         {

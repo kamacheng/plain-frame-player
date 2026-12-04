@@ -1222,7 +1222,7 @@
                                 </Viewbox>
 
                                 <TextBlock Text="Plain Frame" FontSize="17" FontWeight="SemiBold" Foreground="#F5FFFFFF" HorizontalAlignment="Center" Margin="0,4,0,0" />
-                                <TextBlock x:Name="AboutVersionText" Text="v0.2.1" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="#88FFFFFF" HorizontalAlignment="Center" />
+                                <TextBlock x:Name="AboutVersionText" Text="v0.2.2" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="#88FFFFFF" HorizontalAlignment="Center" />
                                 <Button
                                     x:Name="CheckUpdateBtn"
                                     Content="检查更新"

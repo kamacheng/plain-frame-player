@@ -573,7 +573,7 @@ public sealed class LibMpvClient : IDisposable
         {
             mpv_terminate_destroy(ctx);
         }
-        _eventThread?.Join(500);
+        _eventThread?.Join(150);
         _eventThread = null;
     }
 }

@@ -1,8 +1,7 @@
-# Builds self-contained Windows 11 x64 portable ZIP and NSIS Setup installer into dist/
-# Clean root layout: PlainFrame/PlainFrame.exe (20KB native launcher) + PlainFrame/app/ (all runtime files)
+# Builds self-contained Windows 11 x64 portable ZIP and native Win11 Acrylic Setup installer into dist/
+# Zero external installer tool dependencies! Clean root layout: PlainFrame/PlainFrame.exe + PlainFrame/app/
 param(
-    [switch]$NoRestore,
-    [switch]$SkipInstaller
+    [switch]$NoRestore
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,6 +11,8 @@ $Csproj = Join-Path $Root 'PlainFrame\PlainFrame.csproj'
 $LibMpv = Join-Path $Root 'PlainFrame\libs\libmpv-2.dll'
 $IconIco = Join-Path $Root 'build\icon.ico'
 $LauncherCs = Join-Path $Root 'build\launcher.cs'
+$SetupCs = Join-Path $Root 'build\PlainFrameSetup.cs'
+$SetupManifest = Join-Path $Root 'build\setup.manifest'
 $DistDir = Join-Path $Root 'dist'
 $PackageRoot = Join-Path $DistDir 'PlainFrame'
 $PublishDir = Join-Path $PackageRoot 'app'
@@ -28,14 +29,14 @@ if (-not $Version) { throw 'Could not read <Version> from PlainFrame.csproj' }
 $ZipPath = Join-Path $DistDir "PlainFrame-$Version-portable-win-x64.zip"
 $SetupPath = Join-Path $DistDir "PlainFrame-$Version-setup.exe"
 
-Write-Host "=== Packaging Plain Frame v$Version (WinUI 3 x64 self-contained, clean root layout) ===" -ForegroundColor Cyan
+Write-Host "=== Packaging Plain Frame v$Version (WinUI 3 x64 self-contained + Acrylic Setup) ===" -ForegroundColor Cyan
 
 if (Test-Path $DistDir) {
     Remove-Item -Path $DistDir -Recurse -Force
 }
 New-Item -ItemType Directory -Force -Path $PublishDir | Out-Null
 
-# 1. Self-contained publish into PlainFrame/app/ (zero .NET / Windows App Runtime prerequisites!)
+# 1. Self-contained publish into PlainFrame/app/
 $PublishArgs = @(
     'publish', $Csproj,
     '-c', 'Release',
@@ -53,7 +54,6 @@ Write-Host '-> Running dotnet publish into app/...'
 & dotnet @PublishArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-# Verify critical WinUI 3 & libmpv runtime artifacts are present
 $RequiredFiles = @('PlainFrame.exe', 'App.xbf', 'Views\MainWindow.xbf', 'PlainFrame.pri', 'libmpv-2.dll', 'icon.ico')
 foreach ($rel in $RequiredFiles) {
     $full = Join-Path $PublishDir $rel
@@ -75,21 +75,21 @@ Get-ChildItem -Path $PublishDir -Directory | ForEach-Object {
 }
 
 # 3. Compile tiny inbox .NET Framework x64 root launcher (PlainFrame/PlainFrame.exe -> app/PlainFrame.exe)
-$CscExe = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path $CscExe)) {
-    throw "Inbox csc.exe not found at $CscExe"
-}
-$LauncherOut = Join-Path $PackageRoot 'PlainFrame.exe'
-$VerInfoCs = Join-Path $DistDir 'LauncherVersion.cs'
+$FxDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+$WpfDir = Join-Path $FxDir 'WPF'
+$CscExe = Join-Path $FxDir 'csc.exe'
+if (-not (Test-Path $CscExe)) { throw "Inbox csc.exe not found at $CscExe" }
+
+$VerInfoCs = Join-Path $DistDir 'BuildVersion.cs'
 Set-Content -Path $VerInfoCs -Encoding UTF8 -Value @"
 using System.Reflection;
 [assembly: AssemblyVersion("$Version.0")]
 [assembly: AssemblyFileVersion("$Version.0")]
 "@
 
+$LauncherOut = Join-Path $PackageRoot 'PlainFrame.exe'
 Write-Host "-> Compiling clean root launcher: $LauncherOut"
 & $CscExe /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$IconIco" "/out:$LauncherOut" $LauncherCs $VerInfoCs
-Remove-Item -Path $VerInfoCs -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $LauncherOut)) {
     throw "Failed to compile root launcher stub (exit $LASTEXITCODE)"
 }
@@ -104,33 +104,48 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
     $true
 )
 
-if ($SkipInstaller) {
-    $ZipSize = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 1)
-    Write-Host "OK: Portable ZIP ready: $ZipPath ($ZipSize MB)" -ForegroundColor Green
-    exit 0
+# 5. Build Native Windows 11 Frosted Acrylic Setup Installer (64-bit WPF stub + appended ZIP payload)
+$StubOut = Join-Path $DistDir 'PlainFrameSetupStub.exe'
+Write-Host "-> Compiling Win11 Acrylic Setup UI: $SetupPath"
+& $CscExe /nologo /target:winexe /platform:x64 /optimize+ `
+    "/win32icon:$IconIco" `
+    "/win32manifest:$SetupManifest" `
+    "/lib:$WpfDir" `
+    /r:PresentationCore.dll `
+    /r:PresentationFramework.dll `
+    /r:WindowsBase.dll `
+    /r:System.Xaml.dll `
+    /r:System.IO.Compression.dll `
+    /r:System.IO.Compression.FileSystem.dll `
+    /r:System.Windows.Forms.dll `
+    "/out:$StubOut" $SetupCs $VerInfoCs
+
+Remove-Item -Path $VerInfoCs -Force -ErrorAction SilentlyContinue
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $StubOut)) {
+    throw "Failed to compile Acrylic Setup stub (exit $LASTEXITCODE)"
 }
 
-# 5. Build NSIS Setup Installer (mirrors the exact same clean PlainFrame.exe + app/ layout)
-$NsisCandidates = @(
-    (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-    'C:\Program Files (x86)\NSIS\makensis.exe',
-    'C:\Program Files\NSIS\makensis.exe'
-) + (Get-ChildItem "$env:LOCALAPPDATA\electron-builder\Cache\nsis" -Recurse -Filter 'makensis.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+# Assemble final self-extracting setup: [Stub][ZIP][Int64 payloadOffset][ASCII "PFSETUP1"]
+$StubBytes = [IO.File]::ReadAllBytes($StubOut)
+$PayloadOffset = [Int64]$StubBytes.LongLength
+$OffsetBytes = [BitConverter]::GetBytes($PayloadOffset)
+$MagicBytes = [Text.Encoding]::ASCII.GetBytes('PFSETUP1')
 
-$Makensis = $NsisCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-if (-not $Makensis) {
-    throw 'makensis.exe not found. Install NSIS or ensure makensis is on PATH.'
+$OutStream = [IO.File]::Create($SetupPath)
+try {
+    $OutStream.Write($StubBytes, 0, $StubBytes.Length)
+    $ZipStream = [IO.File]::OpenRead($ZipPath)
+    try {
+        $ZipStream.CopyTo($OutStream)
+    } finally {
+        $ZipStream.Dispose()
+    }
+    $OutStream.Write($OffsetBytes, 0, $OffsetBytes.Length)
+    $OutStream.Write($MagicBytes, 0, $MagicBytes.Length)
+} finally {
+    $OutStream.Dispose()
 }
-
-Write-Host "-> Building NSIS installer with $Makensis"
-$NsiScript = Join-Path $Root 'build\installer.nsi'
-& $Makensis `
-    "/DAPP_VERSION=$Version" `
-    "/DROOT_DIR=$Root" `
-    "/DPUBLISH_DIR=$PackageRoot" `
-    "/DOUT_FILE=$SetupPath" `
-    $NsiScript
-if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+Remove-Item -Path $StubOut -Force -ErrorAction SilentlyContinue
 
 $ZipSize = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 1)
 $SetupSize = [Math]::Round((Get-Item $SetupPath).Length / 1MB, 1)
