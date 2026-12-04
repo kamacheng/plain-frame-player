@@ -60,7 +60,7 @@ public sealed class SingleInstanceService : IDisposable
                 string text = await reader.ReadToEndAsync(ct);
                 var files = text
                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Where(File.Exists)
+                    .Where(p => File.Exists(p) || Directory.Exists(p))
                     .ToArray();
                 FilesReceived?.Invoke(files);
             }

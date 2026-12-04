@@ -128,7 +128,7 @@ public sealed class SettingsStore
     private static void Sanitize(StoredData d)
     {
         d.Settings.FrostStrength = Math.Clamp(d.Settings.FrostStrength, 0, 100);
-        if (d.Settings.LongPressSpeed is < 1.25 or > 8.0) d.Settings.LongPressSpeed = 3.0;
+        if (d.Settings.LongPressSpeed is < 1.25 or > 3.0) d.Settings.LongPressSpeed = 3.0;
         if (d.Settings.Hwdec is not ("auto" or "auto-copy" or "no")) d.Settings.Hwdec = "auto";
         if (d.Settings.UiLanguage is not ("system" or "zh-CN" or "en")) d.Settings.UiLanguage = "system";
 

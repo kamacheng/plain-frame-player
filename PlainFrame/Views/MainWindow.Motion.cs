@@ -198,12 +198,12 @@ public sealed partial class MainWindow
             }
         }
 
-        // 6. Top-Left OSD Pill (micro scale + fade)
+        // 6. Top-Left Pure Text OSD (micro scale + fade)
         if (_animOsd.Step(now, InvSwFreq))
         {
             double t = _animOsd.Current;
             OsdBadge.Opacity = t;
-            double s = 0.94 + 0.06 * t;
+            double s = 0.96 + 0.04 * t;
             OsdScale.ScaleX = s;
             OsdScale.ScaleY = s;
             if (!_animOsd.Active && _animOsd.Target <= 0.001)

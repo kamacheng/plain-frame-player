@@ -83,20 +83,21 @@ public sealed partial class MainWindow
 
         if (ctrl || alt) return;
 
-        // Delete / Shift+Delete on Playlist
+        // Delete / Shift+Delete (works both in Playlist sidebar and directly on playing video)
         if (e.Key == VirtualKey.Delete)
         {
-            if (_rightOpen && _rightTab == RightPanelTab.Playlist && _playlist.Count > 0)
+            if (_hasMedia && _playlist.Count > 0 && !_settingsOpen && !_menuOpen)
             {
                 e.Handled = true;
                 if (e.KeyStatus.WasKeyDown) return;
-                int target = _focusedPlaylistIndex >= 0 && _focusedPlaylistIndex < _playlist.Count
+                bool inPlaylistTab = _rightOpen && _rightTab == RightPanelTab.Playlist;
+                int target = inPlaylistTab && _focusedPlaylistIndex >= 0 && _focusedPlaylistIndex < _playlist.Count
                     ? _focusedPlaylistIndex
                     : _playlistIndex;
                 if (target >= 0)
                 {
                     if (shift) _ = TrashPlaylistIndexAsync(target);
-                    else RemovePlaylistIndex(target);
+                    else RemovePlaylistIndex(target, showOsd: true);
                 }
             }
             return;

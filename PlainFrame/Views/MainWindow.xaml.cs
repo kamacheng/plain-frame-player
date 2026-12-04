@@ -84,13 +84,13 @@ public sealed partial class MainWindow : Window
     private double _fps;
     private long _frameCount;
     private long _frameNumber;
-    private string _aspectPreset = "default";
     private double _srcAspect;
     private double _srcOutAspect;
     private long _srcW;
     private long _srcH;
     private string _lastFittedPath = "";
     private double _lastFittedAspect;
+    private bool _sleepPrevented;
 
     // Playlist state
     private readonly List<PlaylistItem> _playlist = new();
@@ -327,6 +327,7 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         SetCursorHidden(false);
+        UpdateSleepPrevention(forceDisable: true);
         StopBoost();
         if (_lastNormalBounds is { } b)
         {
@@ -395,6 +396,7 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(OscPanelBtn, T("osc.panel"));
         ToolTipService.SetToolTip(CurTimeText, T("osc.timeFormat"));
         ToolTipService.SetToolTip(DurTimeText, T("osc.timeFormat"));
+        ToolTipService.SetToolTip(OscSpeedBadge, T("osc.resetSpeed"));
         ToolTipService.SetToolTip(PlayPauseBtn, T(_isPaused ? "osc.play" : "osc.pause"));
         ToolTipService.SetToolTip(MuteBtn, T(_mute ? "osc.unmute" : "osc.mute"));
 
@@ -466,8 +468,8 @@ public sealed partial class MainWindow : Window
 
         ApplyChoiceStyle(Boost15Btn, Math.Abs(_store.Settings.LongPressSpeed - 1.5) < 0.05);
         ApplyChoiceStyle(Boost20Btn, Math.Abs(_store.Settings.LongPressSpeed - 2.0) < 0.05);
+        ApplyChoiceStyle(Boost25Btn, Math.Abs(_store.Settings.LongPressSpeed - 2.5) < 0.05);
         ApplyChoiceStyle(Boost30Btn, Math.Abs(_store.Settings.LongPressSpeed - 3.0) < 0.05);
-        ApplyChoiceStyle(Boost40Btn, Math.Abs(_store.Settings.LongPressSpeed - 4.0) < 0.05);
 
         ApplyChoiceStyle(HwdecAutoBtn, _store.Settings.Hwdec == "auto");
         ApplyChoiceStyle(HwdecCopyBtn, _store.Settings.Hwdec == "auto-copy");
@@ -936,6 +938,7 @@ public sealed partial class MainWindow : Window
 
         ContextMenuStack.Children.Add(CreateMenuSeparator());
         ContextMenuStack.Children.Add(CreateMenuItem((_alwaysOnTop ? "✓ " : "") + T("menu.alwaysOnTop"), "T", ToggleAlwaysOnTop));
+        ContextMenuStack.Children.Add(CreateMenuItem(T("menu.settings"), "Ctrl+,", () => ToggleSettings(SettingsTab.Settings)));
     }
 
     private Button CreateMenuItem(string label, string shortcut, Action action)
@@ -1168,6 +1171,7 @@ public sealed partial class MainWindow : Window
     private void CloseSettingsBtn_Click(object sender, RoutedEventArgs e) => SetSettingsOpen(false);
     private void OscSettingsBtn_Click(object sender, RoutedEventArgs e) => ToggleSettings();
     private void OscPanelBtn_Click(object sender, RoutedEventArgs e) => ToggleRightPanel();
+    private void OscSpeedBadge_Click(object sender, RoutedEventArgs e) => SetSpeed(1.0, showHint: true);
     private void CollapseSidebarBtn_Click(object sender, RoutedEventArgs e) => SetRightOpen(false);
     private void TabPlaylistBtn_Click(object sender, RoutedEventArgs e) => SetRightTab(RightPanelTab.Playlist);
     private void TabTracksBtn_Click(object sender, RoutedEventArgs e) => SetRightTab(RightPanelTab.Tracks);

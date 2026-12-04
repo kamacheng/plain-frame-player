@@ -2,7 +2,7 @@
 Unicode True
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.2.0"
+  !define APP_VERSION "0.2.1"
 !endif
 !ifndef ROOT_DIR
   !define ROOT_DIR ".."
@@ -16,9 +16,13 @@ Unicode True
 
 !define APP_NAME "Plain Frame"
 !define APP_EXE "PlainFrame.exe"
+!define APP_BIN "app\PlainFrame.exe"
+!define APP_ICON "app\icon.ico"
 !define APP_REG_KEY "Software\Plain Frame"
+!define CAP_KEY "Software\Plain Frame\Capabilities"
+!define REG_APP_NAME "PlainFrame"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PlainFrame"
-!define PROGID "PlainFrame.Media"
+!define PROGID "PlainFrame.Video"
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -45,7 +49,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_ABORTWARNING
 !define MUI_ICON "${ROOT_DIR}\build\icon.ico"
 !define MUI_UNICON "${ROOT_DIR}\build\icon.ico"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_BIN}"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -58,12 +62,13 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-!macro RegisterExt EXT
+!macro RegisterVideoExt EXT
   WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".${EXT}" ""
   WriteRegStr HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${PROGID}" ""
+  WriteRegStr HKCU "${CAP_KEY}\FileAssociations" ".${EXT}" "${PROGID}"
 !macroend
 
-!macro UnregisterExt EXT
+!macro UnregisterVideoExt EXT
   DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${PROGID}"
 !macroend
 
@@ -79,9 +84,9 @@ Section "Install"
 
   ; Shortcuts
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\icon.ico" 0
-  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_BIN}" "" "$INSTDIR\${APP_ICON}" 0
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\${APP_ICON}" 0
+  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_BIN}" "" "$INSTDIR\${APP_ICON}" 0
 
   ; Apps & Features Uninstall entry
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
@@ -89,7 +94,7 @@ Section "Install"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "${APP_NAME}"
-  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\icon.ico"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${APP_ICON}"
   WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -97,43 +102,38 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
 
-  ; Non-intrusive Windows "Open With" media registration (HKCU only)
-  WriteRegStr HKCU "Software\Classes\${PROGID}" "" "Plain Frame Media"
-  WriteRegStr HKCU "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\icon.ico,0"
-  WriteRegStr HKCU "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+  ; Non-intrusive Windows 11 Default Apps & "Open With" registration for major video formats (HKCU only)
+  WriteRegStr HKCU "Software\Classes\${PROGID}" "" "Plain Frame Video"
+  WriteRegStr HKCU "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\${APP_ICON},0"
+  WriteRegStr HKCU "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\${APP_BIN}" "%1"'
 
   WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}" "FriendlyAppName" "${APP_NAME}"
-  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\DefaultIcon" "" "$INSTDIR\icon.ico,0"
-  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\DefaultIcon" "" "$INSTDIR\${APP_ICON},0"
+  WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\shell\open\command" "" '"$INSTDIR\${APP_BIN}" "%1"'
 
-  ; Video formats
-  !insertmacro RegisterExt "mkv"
-  !insertmacro RegisterExt "mp4"
-  !insertmacro RegisterExt "m4v"
-  !insertmacro RegisterExt "mov"
-  !insertmacro RegisterExt "avi"
-  !insertmacro RegisterExt "wmv"
-  !insertmacro RegisterExt "webm"
-  !insertmacro RegisterExt "flv"
-  !insertmacro RegisterExt "ts"
-  !insertmacro RegisterExt "m2ts"
-  !insertmacro RegisterExt "mts"
-  !insertmacro RegisterExt "mpg"
-  !insertmacro RegisterExt "mpeg"
-  !insertmacro RegisterExt "vob"
-  !insertmacro RegisterExt "rmvb"
-  !insertmacro RegisterExt "3gp"
-  !insertmacro RegisterExt "ogv"
+  WriteRegStr HKCU "${CAP_KEY}" "ApplicationName" "${APP_NAME}"
+  WriteRegStr HKCU "${CAP_KEY}" "ApplicationDescription" "Minimal monochrome frosted-glass local video player"
+  WriteRegStr HKCU "${CAP_KEY}" "ApplicationIcon" "$INSTDIR\${APP_ICON},0"
+  WriteRegStr HKCU "Software\RegisteredApplications" "${REG_APP_NAME}" "${CAP_KEY}"
 
-  ; Audio formats
-  !insertmacro RegisterExt "mp3"
-  !insertmacro RegisterExt "flac"
-  !insertmacro RegisterExt "m4a"
-  !insertmacro RegisterExt "aac"
-  !insertmacro RegisterExt "wav"
-  !insertmacro RegisterExt "ogg"
-  !insertmacro RegisterExt "opus"
-  !insertmacro RegisterExt "wma"
+  ; Major video formats
+  !insertmacro RegisterVideoExt "mp4"
+  !insertmacro RegisterVideoExt "mkv"
+  !insertmacro RegisterVideoExt "mov"
+  !insertmacro RegisterVideoExt "avi"
+  !insertmacro RegisterVideoExt "webm"
+  !insertmacro RegisterVideoExt "wmv"
+  !insertmacro RegisterVideoExt "m4v"
+  !insertmacro RegisterVideoExt "flv"
+  !insertmacro RegisterVideoExt "ts"
+  !insertmacro RegisterVideoExt "m2ts"
+  !insertmacro RegisterVideoExt "mts"
+  !insertmacro RegisterVideoExt "mpg"
+  !insertmacro RegisterVideoExt "mpeg"
+  !insertmacro RegisterVideoExt "rmvb"
+  !insertmacro RegisterVideoExt "3gp"
+  !insertmacro RegisterVideoExt "vob"
+  !insertmacro RegisterVideoExt "ogv"
 
   ; Notify Shell of file association updates (SHCNE_ASSOCCHANGED)
   System::Call 'shell32.dll::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
@@ -147,36 +147,29 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
   ; Remove registry entries
+  DeleteRegValue HKCU "Software\RegisteredApplications" "${REG_APP_NAME}"
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "${APP_REG_KEY}"
   DeleteRegKey HKCU "Software\Classes\${PROGID}"
   DeleteRegKey HKCU "Software\Classes\Applications\${APP_EXE}"
 
-  !insertmacro UnregisterExt "mkv"
-  !insertmacro UnregisterExt "mp4"
-  !insertmacro UnregisterExt "m4v"
-  !insertmacro UnregisterExt "mov"
-  !insertmacro UnregisterExt "avi"
-  !insertmacro UnregisterExt "wmv"
-  !insertmacro UnregisterExt "webm"
-  !insertmacro UnregisterExt "flv"
-  !insertmacro UnregisterExt "ts"
-  !insertmacro UnregisterExt "m2ts"
-  !insertmacro UnregisterExt "mts"
-  !insertmacro UnregisterExt "mpg"
-  !insertmacro UnregisterExt "mpeg"
-  !insertmacro UnregisterExt "vob"
-  !insertmacro UnregisterExt "rmvb"
-  !insertmacro UnregisterExt "3gp"
-  !insertmacro UnregisterExt "ogv"
-  !insertmacro UnregisterExt "mp3"
-  !insertmacro UnregisterExt "flac"
-  !insertmacro UnregisterExt "m4a"
-  !insertmacro UnregisterExt "aac"
-  !insertmacro UnregisterExt "wav"
-  !insertmacro UnregisterExt "ogg"
-  !insertmacro UnregisterExt "opus"
-  !insertmacro UnregisterExt "wma"
+  !insertmacro UnregisterVideoExt "mp4"
+  !insertmacro UnregisterVideoExt "mkv"
+  !insertmacro UnregisterVideoExt "mov"
+  !insertmacro UnregisterVideoExt "avi"
+  !insertmacro UnregisterVideoExt "webm"
+  !insertmacro UnregisterVideoExt "wmv"
+  !insertmacro UnregisterVideoExt "m4v"
+  !insertmacro UnregisterVideoExt "flv"
+  !insertmacro UnregisterVideoExt "ts"
+  !insertmacro UnregisterVideoExt "m2ts"
+  !insertmacro UnregisterVideoExt "mts"
+  !insertmacro UnregisterVideoExt "mpg"
+  !insertmacro UnregisterVideoExt "mpeg"
+  !insertmacro UnregisterVideoExt "rmvb"
+  !insertmacro UnregisterVideoExt "3gp"
+  !insertmacro UnregisterVideoExt "vob"
+  !insertmacro UnregisterVideoExt "ogv"
 
   System::Call 'shell32.dll::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 

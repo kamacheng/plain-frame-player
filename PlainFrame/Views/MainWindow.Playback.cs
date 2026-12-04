@@ -30,13 +30,6 @@ public sealed partial class MainWindow
         "srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "lrc"
     };
 
-    private static readonly Dictionary<string, double> AspectTargets = new(StringComparer.Ordinal)
-    {
-        ["16:9"] = 16.0 / 9.0,
-        ["4:3"] = 4.0 / 3.0,
-        ["2.35"] = 2.35
-    };
-
     private static readonly Comparison<string> NaturalPathCompare = (a, b) =>
         Win32Native.StrCmpLogicalW(Path.GetFileName(a), Path.GetFileName(b));
 
@@ -104,6 +97,7 @@ public sealed partial class MainWindow
             _isPaused = paused;
             if (!paused) ClearFrameOsd();
             UpdatePlayPauseUi();
+            UpdateSleepPrevention();
         });
 
         _mpv.SeekingChanged += seeking => DispatcherQueue.TryEnqueue(() =>
@@ -220,6 +214,7 @@ public sealed partial class MainWindow
         _mpv.EofReachedChanged += eof => DispatcherQueue.TryEnqueue(() =>
         {
             _eofReached = eof;
+            UpdateSleepPrevention();
             if (!eof || !_hasMedia) return;
 
             StopBoost();
@@ -232,6 +227,7 @@ public sealed partial class MainWindow
                 _mpv.SetPropertyFlag("pause", false);
                 UpdatePlayPauseUi();
                 UpdateTimeDisplay();
+                UpdateSleepPrevention();
                 return;
             }
 
@@ -478,7 +474,6 @@ public sealed partial class MainWindow
         _tracks.Clear();
         _aid = null;
         _sid = null;
-        _aspectPreset = "default";
         _srcAspect = 0;
         _srcOutAspect = 0;
         _srcW = 0;
@@ -500,6 +495,7 @@ public sealed partial class MainWindow
 
         UpdatePlayPauseUi();
         UpdateTimeDisplay();
+        UpdateSleepPrevention();
         if (_rightOpen)
         {
             RebuildPlaylistUi();
@@ -550,6 +546,7 @@ public sealed partial class MainWindow
         EmptyStatePanel.IsHitTestVisible = !_settingsOpen;
         UpdateTitleBarVisibility(immediate: true);
         RefreshFullscreenCursorPolicy();
+        UpdateSleepPrevention();
         SyncBackdropMasks(force: true);
     }
 
@@ -682,15 +679,17 @@ public sealed partial class MainWindow
         });
     }
 
-    private void RemovePlaylistIndex(int idx)
+    private void RemovePlaylistIndex(int idx, bool showOsd = false)
     {
         if (idx < 0 || idx >= _playlist.Count) return;
+        string removedName = _playlist[idx].Name;
         bool removingCurrent = idx == _playlistIndex;
         _playlist.RemoveAt(idx);
 
         if (_playlist.Count == 0)
         {
             ReturnToEmptyState();
+            if (showOsd) ShowOsdText(T("toast.removed", ("name", removedName)), 1400);
             return;
         }
         if (removingCurrent)
@@ -706,6 +705,8 @@ public sealed partial class MainWindow
             ResetShuffleBag();
             RebuildPlaylistUi();
         }
+
+        if (showOsd) ShowOsdText(T("toast.removed", ("name", removedName)), 1400);
     }
 
     private async Task TrashPlaylistIndexAsync(int idx)
@@ -776,6 +777,7 @@ public sealed partial class MainWindow
             _mpv.SetPropertyFlag("pause", false);
             ScheduleOscHide();
             UpdatePlayPauseUi();
+            UpdateSleepPrevention();
             ShowOsdText(T("toast.playing"), 900);
             return;
         }
@@ -789,7 +791,18 @@ public sealed partial class MainWindow
         _isPaused = next;
         _mpv.SetPropertyFlag("pause", next);
         UpdatePlayPauseUi();
+        UpdateSleepPrevention();
         ShowOsdText(T(next ? "toast.paused" : "toast.playing"), 900);
+    }
+
+    private void UpdateSleepPrevention(bool forceDisable = false)
+    {
+        bool shouldPrevent = !forceDisable && _hasMedia && !_isPaused && !_eofReached;
+        if (_sleepPrevented == shouldPrevent) return;
+        _sleepPrevented = shouldPrevent;
+        Win32Native.SetThreadExecutionState(shouldPrevent
+            ? Win32Native.ES_CONTINUOUS | Win32Native.ES_DISPLAY_REQUIRED | Win32Native.ES_SYSTEM_REQUIRED
+            : Win32Native.ES_CONTINUOUS);
     }
 
     private void UpdatePlayPauseUi()
@@ -1099,23 +1112,6 @@ public sealed partial class MainWindow
         UpdateAdjustUi();
     }
 
-    private void ApplyAspectPreset(string preset)
-    {
-        _aspectPreset = preset;
-        if (!_mpv.IsInitialized) return;
-        if (!AspectTargets.TryGetValue(preset, out double target) || _srcW <= 0 || _srcH <= 0 || _srcAspect <= 0)
-        {
-            _mpv.SetPropertyString("video-crop", "");
-            return;
-        }
-        if (Math.Abs(target - _srcAspect) < 0.01)
-            _mpv.SetPropertyString("video-crop", "");
-        else if (target > _srcAspect)
-            _mpv.SetPropertyString("video-crop", $"{_srcW}x{Math.Max(2, (int)Math.Round(_srcH * _srcAspect / target))}");
-        else
-            _mpv.SetPropertyString("video-crop", $"{Math.Max(2, (int)Math.Round(_srcW * target / _srcAspect))}x{_srcH}");
-    }
-
     private async Task TakeScreenshotAsync()
     {
         if (!_hasMedia || !_mpv.IsInitialized) return;
@@ -1398,12 +1394,18 @@ public sealed partial class MainWindow
         EnsureMotionLoop();
     }
 
+    private void SetOsdLabel(string text)
+    {
+        OsdText.Text = text;
+        OsdShadowText.Text = text;
+    }
+
     private void ShowOsdText(string text, int durationMs = 1400)
     {
         if (string.IsNullOrEmpty(text)) return;
         ClearFrameOsd();
         _osdTimer.Stop();
-        OsdText.Text = text;
+        SetOsdLabel(text);
         ShowOsdBadgeAnimated();
         if (durationMs > 0)
         {
@@ -1416,7 +1418,7 @@ public sealed partial class MainWindow
     {
         ClearFrameOsd();
         _osdTimer.Stop();
-        OsdText.Text = $"{(forward ? "»" : "«")} {rate:0.##}×";
+        SetOsdLabel($"{(forward ? "»" : "«")} {rate:0.##}×");
         ShowOsdBadgeAnimated();
     }
 
@@ -1426,7 +1428,7 @@ public sealed partial class MainWindow
         _frameOsdActive = true;
         long f = _frameNumber > 0 ? _frameNumber : _fps > 0 ? (long)Math.Floor(Math.Max(0, _timePos) * _fps) : 0;
         long total = _frameCount > 0 ? _frameCount : _fps > 0 && _duration > 0 ? (long)Math.Floor(_duration * _fps) : 0;
-        OsdText.Text = total > 0 ? $"{f} / {total}" : f.ToString(CultureInfo.InvariantCulture);
+        SetOsdLabel(total > 0 ? $"{f} / {total}" : f.ToString(CultureInfo.InvariantCulture));
         ShowOsdBadgeAnimated();
         _frameOsdTimer.Stop();
         _frameOsdTimer.Start();

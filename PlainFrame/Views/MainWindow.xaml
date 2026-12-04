@@ -442,17 +442,22 @@
                                     </Ellipse>
                                 </Grid>
 
-                                <Border
+                                <Button
                                     x:Name="OscSpeedBadge"
                                     Grid.Column="2"
+                                    Click="OscSpeedBadge_Click"
                                     Background="#22FFFFFF"
+                                    BorderThickness="0"
                                     CornerRadius="4"
-                                    Padding="5,1"
+                                    Padding="6,1"
+                                    MinHeight="0"
+                                    MinWidth="0"
                                     Margin="8,0,0,0"
                                     VerticalAlignment="Center"
-                                    Visibility="Collapsed">
+                                    Visibility="Collapsed"
+                                    ToolTipService.ToolTip="点击恢复 1× 倍速">
                                     <TextBlock x:Name="OscSpeedText" Text="1.5×" FontSize="10.5" Typography.NumeralAlignment="Tabular" Foreground="#EEFFFFFF" />
-                                </Border>
+                                </Button>
 
                                 <TextBlock
                                     x:Name="DurTimeText"
@@ -928,36 +933,39 @@
         </Grid>
 
         <!-- ================================================================
-             LAYER C: Top-Left Minimal Monochrome OSD Pill (smooth scale + title offset)
+             LAYER C: Top-Left Pure Text Cinema OSD (no box, crisp soft shadow)
              ================================================================ -->
-        <Border
+        <Grid
             x:Name="OsdBadge"
             HorizontalAlignment="Left"
             VerticalAlignment="Top"
-            Margin="18,16,0,0"
-            Padding="12,5"
-            CornerRadius="7"
-            Background="#B4141416"
-            BorderBrush="{StaticResource GlassSpecularBorder}"
-            BorderThickness="1"
+            Margin="20,16,0,0"
             Opacity="0"
             Visibility="Collapsed"
             IsHitTestVisible="False"
             RenderTransformOrigin="0,0.5">
-            <Border.RenderTransform>
+            <Grid.RenderTransform>
                 <TransformGroup>
-                    <ScaleTransform x:Name="OsdScale" ScaleX="0.94" ScaleY="0.94" />
+                    <ScaleTransform x:Name="OsdScale" ScaleX="0.96" ScaleY="0.96" />
                     <TranslateTransform x:Name="OsdTranslate" Y="30" />
                 </TransformGroup>
-            </Border.RenderTransform>
+            </Grid.RenderTransform>
+            <TextBlock
+                x:Name="OsdShadowText"
+                Text=""
+                FontSize="14.5"
+                FontWeight="SemiBold"
+                Typography.NumeralAlignment="Tabular"
+                Foreground="#A4000000"
+                Margin="0,1.4,0,0" />
             <TextBlock
                 x:Name="OsdText"
                 Text=""
-                FontSize="12.5"
+                FontSize="14.5"
                 FontWeight="SemiBold"
                 Typography.NumeralAlignment="Tabular"
                 Foreground="#F5FFFFFF" />
-        </Border>
+        </Grid>
 
         <!-- ================================================================
              LAYER D: In-Window Movable & 8-Edge Resizable Floating Settings Card
@@ -1145,8 +1153,8 @@
                                         <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
                                             <Button x:Name="Boost15Btn" Tag="1.5" Content="1.5×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
                                             <Button x:Name="Boost20Btn" Tag="2" Content="2×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
+                                            <Button x:Name="Boost25Btn" Tag="2.5" Content="2.5×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
                                             <Button x:Name="Boost30Btn" Tag="3" Content="3×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
-                                            <Button x:Name="Boost40Btn" Tag="4" Content="4×" Click="BoostSpeedBtn_Click" FontSize="12" Padding="9,4" CornerRadius="6" BorderThickness="0" />
                                         </StackPanel>
                                     </Grid>
 
@@ -1214,7 +1222,7 @@
                                 </Viewbox>
 
                                 <TextBlock Text="Plain Frame" FontSize="17" FontWeight="SemiBold" Foreground="#F5FFFFFF" HorizontalAlignment="Center" Margin="0,4,0,0" />
-                                <TextBlock x:Name="AboutVersionText" Text="v0.2.0" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="#88FFFFFF" HorizontalAlignment="Center" />
+                                <TextBlock x:Name="AboutVersionText" Text="v0.2.1" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="#88FFFFFF" HorizontalAlignment="Center" />
                                 <Button
                                     x:Name="CheckUpdateBtn"
                                     Content="检查更新"

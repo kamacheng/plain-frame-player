@@ -6,14 +6,15 @@ namespace PlainFrame.Services;
 
 /// <summary>
 /// Seek-bar hover thumbnail preview powered by a lightweight second in-process libmpv context
-/// attached to a rounded, cloaked Win32 popup HWND. Zero external processes, instant GPU keyframe preview.
+/// attached to a rounded, cloaked Win32 popup HWND. Dynamically scales with per-monitor DPI
+/// so preview size stays consistent across mixed 1080p / 2K / 4K displays.
 /// </summary>
 public sealed class ThumbnailService : IDisposable
 {
-    private const int ThumbW = 288;
-    private const int DefaultVideoH = 162;
-    private const int TimeH = 24;
-    private const int FloatGap = 10;
+    private const double ThumbWDip = 256.0;
+    private const double DefaultVideoHDip = 144.0;
+    private const double TimeHDip = 22.0;
+    private const double FloatGapDip = 10.0;
     private const int MinSeekMs = 85;
 
     private static readonly Win32Native.WndProcDelegate StaticWndProc = Win32Native.DefWindowProcW;
@@ -28,13 +29,17 @@ public sealed class ThumbnailService : IDisposable
     private bool _fileReady;
     private bool _warming;
     private bool _hasFrame;
-    private int _videoH = DefaultVideoH;
+    private double _videoHDip = DefaultVideoHDip;
+    private double _dpiScale = 1.0;
+    private double _appliedOsdScale = -1.0;
     private long _lastSeekTicks;
     private double? _queuedT;
     private Timer? _followTimer;
     private bool _disposed;
 
-    private int WinH => _videoH + TimeH;
+    private double WinHDip => _videoHDip + TimeHDip;
+    private int ThumbW => Math.Max(160, (int)Math.Round(ThumbWDip * _dpiScale));
+    private int WinH => Math.Max(100, (int)Math.Round(WinHDip * _dpiScale));
 
     private void EnsureCreated()
     {
@@ -74,7 +79,7 @@ public sealed class ThumbnailService : IDisposable
         _mpv.PlaybackRestart += OnPlaybackRestart;
         try
         {
-            _mpv.InitializeThumbnail(_hwnd, (double)TimeH / WinH);
+            _mpv.InitializeThumbnail(_hwnd, TimeHDip / WinHDip);
         }
         catch
         {
@@ -108,10 +113,24 @@ public sealed class ThumbnailService : IDisposable
         if (_mpv is null) return;
         double? ar = _mpv.GetPropertyDouble("video-params/aspect");
         if (ar is null || ar < 0.2 || ar > 6.0) return;
-        int h = Math.Clamp((int)Math.Round(ThumbW / ar.Value), 92, 220);
-        if (h == _videoH) return;
-        _videoH = h;
-        _mpv.SetPropertyDouble("video-margin-ratio-bottom", (double)TimeH / WinH);
+        double hDip = Math.Clamp(Math.Round(ThumbWDip / ar.Value), 84.0, 200.0);
+        if (Math.Abs(hDip - _videoHDip) < 0.5) return;
+        _videoHDip = hDip;
+        _mpv.SetPropertyDouble("video-margin-ratio-bottom", TimeHDip / WinHDip);
+    }
+
+    private void SyncDpiFrom(IntPtr mainHwnd)
+    {
+        uint dpi = Win32Native.GetDpiForWindow(mainHwnd);
+        double scale = dpi > 0 ? Math.Clamp(dpi / 96.0, 1.0, 4.0) : 1.0;
+        _dpiScale = scale;
+
+        if (_mpv is not null && Math.Abs(scale - _appliedOsdScale) > 0.01)
+        {
+            _appliedOsdScale = scale;
+            _mpv.SetPropertyDouble("osd-font-size", Math.Round(15.5 * scale));
+            _mpv.SetPropertyLong("osd-margin-y", (long)Math.Round(4.0 * scale));
+        }
     }
 
     public void SyncFile(string? filePath)
@@ -144,6 +163,7 @@ public sealed class ThumbnailService : IDisposable
     {
         if (!_enabled || _mpv is null || _hwnd == IntPtr.Zero) return;
 
+        SyncDpiFrom(mainHwnd);
         ShowAndPlace(anchorScreenX, oscTopScreenY, mainHwnd, fullscreen);
         _queuedT = seconds;
 
@@ -199,8 +219,10 @@ public sealed class ThumbnailService : IDisposable
 
         int w = ThumbW;
         int h = WinH;
-        int x = Math.Clamp(anchorScreenX - w / 2, area.Left + 8, Math.Max(area.Left + 8, area.Right - w - 8));
-        int y = Math.Clamp(oscTopScreenY - h - FloatGap, area.Top + 8, Math.Max(area.Top + 8, area.Bottom - h - 8));
+        int pad = (int)Math.Round(8.0 * _dpiScale);
+        int gap = (int)Math.Round(FloatGapDip * _dpiScale);
+        int x = Math.Clamp(anchorScreenX - w / 2, area.Left + pad, Math.Max(area.Left + pad, area.Right - w - pad));
+        int y = Math.Clamp(oscTopScreenY - h - gap, area.Top + pad, Math.Max(area.Top + pad, area.Bottom - h - pad));
 
         Win32Native.SetWindowPos(
             _hwnd, Win32Native.HWND_TOPMOST, x, y, w, h,

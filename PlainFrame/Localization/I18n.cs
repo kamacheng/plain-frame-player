@@ -25,6 +25,7 @@ public static class I18n
         ["osc.settings"] = "设置",
         ["osc.panel"] = "音轨字幕与列表",
         ["osc.timeFormat"] = "点击切换时间 / 时间码 / 帧号",
+        ["osc.resetSpeed"] = "点击恢复 1× 倍速",
 
         ["panel.tracks"] = "音轨与字幕",
         ["panel.playlist"] = "播放列表",
@@ -104,11 +105,7 @@ public static class I18n
 
         ["menu.openFile"] = "打开文件…",
         ["menu.speed"] = "倍速",
-        ["menu.aspect"] = "画面比例",
-        ["menu.aspectDefault"] = "原始",
-        ["menu.fullscreen"] = "全屏",
         ["menu.alwaysOnTop"] = "窗口置顶",
-        ["menu.screenshot"] = "截图",
         ["menu.settings"] = "设置…",
         ["menu.about"] = "关于",
 
@@ -118,6 +115,7 @@ public static class I18n
         ["toast.muted"] = "静音",
         ["toast.screenshotSaved"] = "已保存截图并复制",
         ["toast.screenshotFailed"] = "截图失败",
+        ["toast.removed"] = "已从列表移除：{name}",
         ["toast.trashed"] = "已移入回收站：{name}",
         ["toast.trashFailed"] = "无法移入回收站：{name}",
         ["toast.subLoaded"] = "已加载外挂字幕",
@@ -152,6 +150,7 @@ public static class I18n
         ["osc.settings"] = "Settings",
         ["osc.panel"] = "Tracks & Playlist",
         ["osc.timeFormat"] = "Click to cycle Time / Timecode / Frame",
+        ["osc.resetSpeed"] = "Click to reset to 1×",
 
         ["panel.tracks"] = "Audio & Sub",
         ["panel.playlist"] = "Playlist",
@@ -231,11 +230,7 @@ public static class I18n
 
         ["menu.openFile"] = "Open File…",
         ["menu.speed"] = "Speed",
-        ["menu.aspect"] = "Aspect Ratio",
-        ["menu.aspectDefault"] = "Auto",
-        ["menu.fullscreen"] = "Fullscreen",
         ["menu.alwaysOnTop"] = "Always on Top",
-        ["menu.screenshot"] = "Screenshot",
         ["menu.settings"] = "Settings…",
         ["menu.about"] = "About",
 
@@ -245,6 +240,7 @@ public static class I18n
         ["toast.muted"] = "Muted",
         ["toast.screenshotSaved"] = "Screenshot saved & copied",
         ["toast.screenshotFailed"] = "Screenshot failed",
+        ["toast.removed"] = "Removed from list: {name}",
         ["toast.trashed"] = "Moved to Recycle Bin: {name}",
         ["toast.trashFailed"] = "Could not move to Recycle Bin: {name}",
         ["toast.subLoaded"] = "Subtitle loaded",
