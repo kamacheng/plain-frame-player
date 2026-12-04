@@ -28,6 +28,15 @@ dotnet run --project PlainFrame\PlainFrame.csproj -c Release -p:Platform=x64
 pwsh scripts/build-release.ps1
 ```
 
+## Built With
+
+- [mpv](https://github.com/mpv-player/mpv) (`libmpv`) & [FFmpeg](https://ffmpeg.org/) — Media playback, decoding, and subtitle rendering.
+- [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake) — Prebuilt Windows x64 `libmpv-2.dll` binaries (GPLv3).
+- [Windows App SDK (WinUI 3)](https://github.com/microsoft/WindowsAppSDK) & [.NET 10](https://github.com/dotnet/runtime) — Native Windows 11 UI framework and runtime.
+- [Win2D](https://github.com/microsoft/Win2D) — Direct2D / Composition rendering for always-on Acrylic surfaces.
+
 ## License
 
-MIT
+Plain Frame's source code is licensed under the [MIT License](LICENSE).
+
+Prebuilt releases bundle `libmpv-2.dll` from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake), so the distributed binary packages as a whole are subject to **GPLv3**. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for full upstream attributions.

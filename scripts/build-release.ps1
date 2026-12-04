@@ -66,6 +66,14 @@ foreach ($rel in $RequiredFiles) {
 Write-Host '-> Trimming symbols & extra locale folders...'
 Get-ChildItem -Path $PublishDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
 
+# Include project license & third-party attribution notices inside app/ (keeps root cleanly 2 items)
+foreach ($notice in @('LICENSE', 'THIRD-PARTY-NOTICES.md')) {
+    $srcNotice = Join-Path $Root $notice
+    if (Test-Path $srcNotice) {
+        Copy-Item -Path $srcNotice -Destination (Join-Path $PublishDir $notice) -Force
+    }
+}
+
 $KeepLocales = @('en-us', 'zh-cn', 'zh-hans')
 Get-ChildItem -Path $PublishDir -Directory | ForEach-Object {
     $name = $_.Name
