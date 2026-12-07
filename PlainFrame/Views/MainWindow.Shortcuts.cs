@@ -90,8 +90,8 @@ public sealed partial class MainWindow
             {
                 e.Handled = true;
                 if (e.KeyStatus.WasKeyDown) return;
-                bool inPlaylistTab = _rightOpen && _rightTab == RightPanelTab.Playlist;
-                int target = inPlaylistTab && _focusedPlaylistIndex >= 0 && _focusedPlaylistIndex < _playlist.Count
+                bool inActivePlaylist = _rightOpen && _rightTab == RightPanelTab.Playlist && IsViewingActivePlaylist();
+                int target = inActivePlaylist && _focusedPlaylistIndex >= 0 && _focusedPlaylistIndex < _playlist.Count
                     ? _focusedPlaylistIndex
                     : _playlistIndex;
                 if (target >= 0)
@@ -130,7 +130,7 @@ public sealed partial class MainWindow
 
             case VirtualKey.Up:
                 e.Handled = true;
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist && _playlist.Count > 0)
+                if (_rightOpen && _rightTab == RightPanelTab.Playlist && IsViewingActivePlaylist() && _playlist.Count > 0)
                 {
                     _focusedPlaylistIndex = _focusedPlaylistIndex <= 0 ? 0 : _focusedPlaylistIndex - 1;
                     RebuildPlaylistUi();
@@ -143,7 +143,7 @@ public sealed partial class MainWindow
 
             case VirtualKey.Down:
                 e.Handled = true;
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist && _playlist.Count > 0)
+                if (_rightOpen && _rightTab == RightPanelTab.Playlist && IsViewingActivePlaylist() && _playlist.Count > 0)
                 {
                     _focusedPlaylistIndex = _focusedPlaylistIndex < 0 ? 0 : Math.Min(_playlist.Count - 1, _focusedPlaylistIndex + 1);
                     RebuildPlaylistUi();
@@ -155,11 +155,31 @@ public sealed partial class MainWindow
                 break;
 
             case VirtualKey.Enter:
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist &&
+                if (_rightOpen && _rightTab == RightPanelTab.Playlist && IsViewingActivePlaylist() &&
                     _focusedPlaylistIndex >= 0 && _focusedPlaylistIndex < _playlist.Count)
                 {
                     e.Handled = true;
                     LoadPlaylistItem(_focusedPlaylistIndex);
+                }
+                break;
+
+            case VirtualKey.Back:
+                if (_rightOpen && _rightTab == RightPanelTab.Playlist && !_settingsOpen && !_menuOpen)
+                {
+                    string? parentDir = GetParentBrowseTarget(_browseDir);
+                    if (parentDir is not null)
+                    {
+                        e.Handled = true;
+                        if (!e.KeyStatus.WasKeyDown) NavigateBrowseDir(parentDir);
+                    }
+                }
+                break;
+
+            case VirtualKey.Tab:
+                if ((_hasMedia || _rightOpen || GetValidLastOpenedDir() is not null) && !_settingsOpen && !_menuOpen)
+                {
+                    e.Handled = true;
+                    if (!e.KeyStatus.WasKeyDown) ToggleRightPanel();
                 }
                 break;
 
@@ -181,11 +201,6 @@ public sealed partial class MainWindow
             case VirtualKey.F1:
                 e.Handled = true;
                 if (!e.KeyStatus.WasKeyDown) ToggleSettings(SettingsTab.Shortcuts);
-                break;
-
-            case VirtualKey.F4:
-                e.Handled = true;
-                if (!e.KeyStatus.WasKeyDown) TogglePlaylistDurations();
                 break;
 
             case VirtualKey.Escape:
@@ -239,6 +254,7 @@ public sealed partial class MainWindow
     private void HandleEscape()
     {
         if (_menuOpen) { CloseContextMenu(); return; }
+        if (_sortMenuOpen) { CloseSortPopover(); return; }
         if (_settingsOpen) { SetSettingsOpen(false); return; }
         if (_rightOpen) { SetRightOpen(false); return; }
         if (_isFullscreen) ToggleFullscreen();

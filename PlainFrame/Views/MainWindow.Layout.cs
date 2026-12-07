@@ -21,7 +21,7 @@ namespace PlainFrame.Views;
 public sealed partial class MainWindow
 {
     private const double TopHotzonePx = 56;
-    private const double OscMinW = 360;
+    private const double OscMinW = 328;
     private const double OscBaseW = 500;
     private const double OscMaxW = 680;
     private const double OscHeight = 84;
@@ -43,6 +43,7 @@ public sealed partial class MainWindow
     private DispatcherQueueTimer _volNumTimer = null!;
     private DispatcherQueueTimer _osdTimer = null!;
     private DispatcherQueueTimer _frameOsdTimer = null!;
+    private DispatcherQueueTimer _sortMenuHideTimer = null!;
 
     // Hotzone & hover states
     private bool _oscShown;
@@ -140,6 +141,17 @@ public sealed partial class MainWindow
             if (!_boostActive) HideOsdBadgeAnimated();
         };
 
+        _sortMenuHideTimer = DispatcherQueue.CreateTimer();
+        _sortMenuHideTimer.Interval = TimeSpan.FromMilliseconds(180);
+        _sortMenuHideTimer.IsRepeating = false;
+        _sortMenuHideTimer.Tick += (_, _) =>
+        {
+            if (!_sortBtnHovered && !_sortPopoverHovered)
+            {
+                CloseSortPopover();
+            }
+        };
+
         InitializeShortcutTimers();
     }
 
@@ -149,23 +161,57 @@ public sealed partial class MainWindow
 
     private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
+        // Zero-overhead fast path during interactive drag-resize (both playback & Home screen)
+        // whenever no floating card/menu is open: WM_WINDOWPOSCHANGED already moved VideoHostWindow
+        // synchronously at 0ms lag, Home binds full-window acrylic directly, and all adaptive layout /
+        // WinRT titlebar IPC / mask surface updates flush once cleanly on WM_EXITSIZEMOVE.
+        if (_hideSidebarForResize && !_settingsOpen && !_menuOpen)
+        {
+            return;
+        }
+
+        UpdateAdaptiveSidebarWidth();
         UpdateAdaptiveOscLayout();
+        UpdateAdaptiveHomeCentering();
         ClampSettingsCardIntoView();
-        UpdateNativeTitleBarDragRegion();
+        if (!_hideSidebarForResize)
+        {
+            UpdateNativeTitleBarDragRegion();
+        }
         _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen);
         SyncBackdropMasks(force: true);
     }
 
+    private void UpdateAdaptiveSidebarWidth()
+    {
+        if (_resizingSidebar) return;
+        double winW = RootGrid.ActualWidth;
+        if (winW < 100) return;
+
+        // Preserve user's custom width on normal windows; cap cleanly (~52%, min 212px) on narrow portrait windows
+        double narrowCap = Math.Clamp(Math.Round(winW * 0.52), RightPanelMinW, RightPanelMaxW);
+        double effectiveW = Math.Min(_rightPanelCustomW, narrowCap);
+        if (Math.Abs(SidebarPanel.Width - effectiveW) > 0.5)
+        {
+            SidebarPanel.Width = effectiveW;
+        }
+    }
+
     private void RootGrid_LayoutUpdated(object? sender, object e)
     {
+        if (_hideSidebarForResize && !_settingsOpen && !_menuOpen) return;
         SyncBackdropMasks(force: false);
     }
 
-    private static void ComputeOscMetrics(double winW, double winH, double rightInset, out double freeW, out double oscW, out double bottomGap)
+    private static void ComputeOscMetrics(
+        double winW, double winH, double rightInset,
+        out double freeW, out double oscW, out double bottomGap, out double effectiveRightInset)
     {
-        freeW = Math.Max(OscMinW, winW - rightInset);
+        effectiveRightInset = (winW - rightInset >= OscMinW + 24) ? rightInset : 0;
+        freeW = Math.Max(1.0, winW - effectiveRightInset);
+        double maxFit = Math.Max(316.0, freeW - 24.0);
         double targetW = Math.Clamp(freeW * 0.36, OscBaseW, OscMaxW);
-        oscW = Math.Round(Math.Clamp(targetW, OscMinW, Math.Max(OscMinW, freeW - 32)));
+        oscW = Math.Round(Math.Clamp(targetW, Math.Min(OscMinW, maxFit), maxFit));
         bottomGap = Math.Round(Math.Clamp((winH - 260) * 0.072, 24, 92));
     }
 
@@ -176,10 +222,31 @@ public sealed partial class MainWindow
         if (winW < 100 || winH < 100) return;
 
         double rightInset = _animSidebar.Current * SidebarPanel.Width;
-        ComputeOscMetrics(winW, winH, rightInset, out _, out double w, out double bottomGap);
+        ComputeOscMetrics(winW, winH, rightInset, out _, out double w, out double bottomGap, out double effectiveRightInset);
 
         OscCapsule.Width = w;
-        OscHost.Margin = new Thickness(0, 0, rightInset, bottomGap);
+        OscHost.Margin = new Thickness(0, 0, effectiveRightInset, bottomGap);
+
+        double targetVolW = w < 388 ? 48.0 : 76.0;
+        if (Math.Abs(VolumeWrap.Width - targetVolW) > 0.5)
+        {
+            VolumeWrap.Width = targetVolW;
+            UpdateVolumeUi();
+        }
+    }
+
+    private void UpdateAdaptiveHomeCentering()
+    {
+        if (_hasMedia)
+        {
+            if (EmptyStatePanel.Margin.Right > 0.5) EmptyStatePanel.Margin = new Thickness(0);
+            return;
+        }
+        double winW = RootGrid.ActualWidth;
+        if (winW < 100) return;
+        double rightInset = _hideSidebarForResize ? 0.0 : _animSidebar.Current * SidebarPanel.Width;
+        double effectiveRight = (winW - rightInset >= 280) ? rightInset : 0.0;
+        EmptyStatePanel.Margin = new Thickness(0, 0, effectiveRight, 0);
     }
 
     private void SyncBackdropMasks(bool force = false)
@@ -215,8 +282,12 @@ public sealed partial class MainWindow
         }
 
         float sideOp = (float)_animSidebar.Current;
-        var sideBase = GetMaskRect(SidebarPanel.Visibility == Visibility.Visible && sideOp > 0.005f, SidebarPanel);
-        var side = (sideBase.vis, sideBase.x, sideBase.y, sideBase.w, sideBase.h, op: sideOp);
+        bool sideVis = !_hideSidebarForResize && SidebarPanel.Visibility == Visibility.Visible && sideOp > 0.005f;
+        double sideW = SidebarPanel.Width;
+        double sideX = Math.Max(0.0, winW - sideW) + SidebarTranslate.X;
+        (bool vis, double x, double y, double w, double h, float op) side = sideVis
+            ? (true, sideX, 0d, sideW, winH, sideOp)
+            : (false, 0d, 0d, 0d, 0d, 0f);
         if (force || !RectEq(side, _lastSidebar))
         {
             _lastSidebar = side;
@@ -367,8 +438,8 @@ public sealed partial class MainWindow
 
     private bool ShouldHoldTitleBar()
     {
-        if (!_hasMedia) return true;
         if (_rightOpen) return false;
+        if (!_hasMedia) return true;
         return _titlePeeking || _titleInZone || _titleHovered;
     }
 
@@ -471,7 +542,7 @@ public sealed partial class MainWindow
             // Punch exact Passthrough holes for interactive controls (caption buttons, Home Open button, OSC capsule).
             _nonClientSource.SetRegionRects(NonClientRegionKind.Caption, [new RectInt32(0, 0, physW, physH)]);
 
-            var holes = new List<RectInt32>(3);
+            var holes = new List<RectInt32>(4);
             if (_titleVisible)
             {
                 int btnW = (int)Math.Ceiling(136 * scale);
@@ -481,6 +552,11 @@ public sealed partial class MainWindow
             if (!_hasMedia && EmptyStatePanel.Visibility == Visibility.Visible)
             {
                 if (ElementToPhysicalRect(HomeOpenBtn, 4) is { } openRect) holes.Add(openRect);
+                if (HomeLastDirBtn.Visibility == Visibility.Visible &&
+                    ElementToPhysicalRect(HomeLastDirBtn, 4) is { } lastDirRect)
+                {
+                    holes.Add(lastDirRect);
+                }
             }
             if (_hasMedia && (_oscShown || _animOsc.Target > 0.5) && OscHost.Visibility == Visibility.Visible)
             {
@@ -676,7 +752,7 @@ public sealed partial class MainWindow
         // Capsule-aligned bottom hotzone with gentle enter/stay hysteresis:
         // triggers right around the floating OSC capsule & down to the bottom edge without false triggers in far left/right corners.
         double rightInset = _rightOpen ? SidebarPanel.Width : 0;
-        ComputeOscMetrics(w, h, rightInset, out double freeW, out double oscW, out double oscBottomGap);
+        ComputeOscMetrics(w, h, rightInset, out double freeW, out double oscW, out double oscBottomGap, out _);
         double oscLeft = (freeW - oscW) * 0.5;
         double oscRight = oscLeft + oscW;
         double oscTop = h - oscBottomGap - OscHeight;
@@ -813,14 +889,14 @@ public sealed partial class MainWindow
                 p.IsAlwaysOnTop = _alwaysOnTop;
             }
             _backdrop.ReapplyDwmTransparency();
-            _videoHost.SyncToOverlay(_mainHwnd, forceSquareCorners: false);
+            _videoHost.SyncToOverlay(_mainHwnd, forceSquareCorners: false, forceZOrder: true);
         }
         else
         {
             _isFullscreen = true;
             AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
             _backdrop.ReapplyDwmTransparency();
-            _videoHost.SyncToOverlay(_mainHwnd, forceSquareCorners: true);
+            _videoHost.SyncToOverlay(_mainHwnd, forceSquareCorners: true, forceZOrder: true);
             HideOsc(immediate: true);
         }
 
@@ -845,7 +921,7 @@ public sealed partial class MainWindow
         {
             p.IsAlwaysOnTop = onTop;
         }
-        _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen);
+        _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
         if (showOsd)
         {
             ShowOsdText(T(onTop ? "toast.alwaysOnTopOn" : "toast.alwaysOnTopOff"), 1300);
@@ -858,7 +934,12 @@ public sealed partial class MainWindow
 
     private void ToggleRightPanel(RightPanelTab? targetTab = null)
     {
-        if (!_hasMedia) return;
+        if (!_hasMedia)
+        {
+            if (_rightOpen) SetRightOpen(false);
+            else OpenHomeLastDir();
+            return;
+        }
         if (targetTab.HasValue && _rightOpen && _rightTab != targetTab.Value)
         {
             SetRightTab(targetTab.Value);
@@ -870,12 +951,14 @@ public sealed partial class MainWindow
 
     private void SetRightOpen(bool open)
     {
-        bool next = _hasMedia && open;
+        bool canOpen = _hasMedia || _browseDir is not null;
+        bool next = canOpen && open;
         _rightOpen = next;
         OscPanelDot.Visibility = next ? Visibility.Visible : Visibility.Collapsed;
 
         if (next)
         {
+            UpdateAdaptiveSidebarWidth();
             SidebarPanel.Visibility = Visibility.Visible;
             CloseContextMenu();
             _titlePeeking = false;
@@ -891,11 +974,16 @@ public sealed partial class MainWindow
         }
         else
         {
+            CloseSortPopover();
             _animSidebar.AnimateTo(0.0, 150, easeOut: false);
             EnsureMotionLoop();
+            if (!_hasMedia) UpdateTitleBarVisibility();
+            // Deferred auto-fit: snap window smoothly to current video ratio once sidebar closes
+            FitWindowToVideo();
         }
 
         UpdateAdaptiveOscLayout();
+        UpdateAdaptiveHomeCentering();
         UpdateNativeTitleBarDragRegion();
         RefreshFullscreenCursorPolicy();
         SyncBackdropMasks(force: true);
@@ -903,6 +991,7 @@ public sealed partial class MainWindow
 
     private void SetRightTab(RightPanelTab tab)
     {
+        CloseSortPopover();
         _rightTab = tab;
         bool isPl = tab == RightPanelTab.Playlist;
         PlaylistTabHost.Visibility = isPl ? Visibility.Visible : Visibility.Collapsed;
@@ -1075,11 +1164,12 @@ public sealed partial class MainWindow
     {
         if (!_resizingSidebar) return;
         double dx = e.GetCurrentPoint(RootGrid).Position.X - _resizeStartX;
-        double maxW = Math.Max(RightPanelMinW, Math.Min(RightPanelMaxW, RootGrid.ActualWidth * 0.48));
+        double maxW = Math.Max(RightPanelMinW, Math.Min(RightPanelMaxW, RootGrid.ActualWidth * 0.54));
         double nextW = Math.Round(Math.Clamp(_resizeStartWidth - dx, RightPanelMinW, maxW));
         _rightPanelCustomW = nextW;
         SidebarPanel.Width = nextW;
         UpdateAdaptiveOscLayout();
+        UpdateAdaptiveHomeCentering();
 
         double x = Math.Max(0, RootGrid.ActualWidth - nextW);
         float op = (float)_animSidebar.Current;
@@ -1109,12 +1199,13 @@ public sealed partial class MainWindow
         double winH = RootGrid.ActualHeight;
         if (winW < 200 || winH < 200) return;
 
-        double maxW = Math.Max(SettingsMinW, winW - 24);
-        double maxH = Math.Max(SettingsMinH, winH - 56);
-        double w = Math.Clamp(SettingsCard.Width, SettingsMinW, maxW);
-        double h = Math.Clamp(SettingsCard.Height, SettingsMinH, maxH);
-        double left = Math.Clamp(Canvas.GetLeft(SettingsCard), 12, Math.Max(12, winW - w - 12));
-        double top = Math.Clamp(Canvas.GetTop(SettingsCard), 42, Math.Max(42, winH - h - 12));
+        double minW = Math.Min(SettingsMinW, Math.Max(320.0, winW - 20.0));
+        double maxW = Math.Max(minW, winW - 24.0);
+        double maxH = Math.Max(SettingsMinH, winH - 56.0);
+        double w = Math.Clamp(SettingsCard.Width, minW, maxW);
+        double h = Math.Clamp(SettingsCard.Height, Math.Min(SettingsMinH, maxH), maxH);
+        double left = Math.Clamp(Canvas.GetLeft(SettingsCard), 10, Math.Max(10, winW - w - 10));
+        double top = Math.Clamp(Canvas.GetTop(SettingsCard), 42, Math.Max(42, winH - h - 10));
 
         SettingsCard.Width = w;
         SettingsCard.Height = h;
@@ -1229,6 +1320,8 @@ public sealed partial class MainWindow
     private void RootGrid_Loaded(object sender, RoutedEventArgs e)
     {
         _nativeDropTarget.Attach(_mainHwnd);
+        SyncWindowFrameTheme();
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, SyncWindowFrameTheme);
     }
 
     private bool IsScreenPointOverSidebar(int screenX, int screenY)

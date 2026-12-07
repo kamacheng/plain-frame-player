@@ -9,16 +9,39 @@ public static class Win32Native
     public const uint WM_SIZE = 0x0005;
     public const uint WM_ACTIVATE = 0x0006;
     public const uint WM_ERASEBKGND = 0x0014;
+    public const uint WM_SETTINGCHANGE = 0x001A;
+    public const uint WM_MOUSEACTIVATE = 0x0021;
     public const uint WM_GETMINMAXINFO = 0x0024;
     public const uint WM_WINDOWPOSCHANGED = 0x0047;
+    public const uint WM_DISPLAYCHANGE = 0x007E;
+    public const uint WM_NCHITTEST = 0x0084;
+    public const uint WM_NCACTIVATE = 0x0086;
     public const uint WM_NCMOUSEMOVE = 0x00A0;
     public const uint WM_NCLBUTTONDBLCLK = 0x00A3;
     public const uint WM_NCRBUTTONDOWN = 0x00A4;
     public const uint WM_NCRBUTTONUP = 0x00A5;
     public const uint WM_MOUSEWHEEL = 0x020A;
+    public const uint WM_SIZING = 0x0214;
+    public const uint WM_ENTERSIZEMOVE = 0x0231;
+    public const uint WM_EXITSIZEMOVE = 0x0232;
     public const uint WM_NCMOUSELEAVE = 0x02A2;
+    public const uint WM_THEMECHANGED = 0x031A;
     public const uint WM_DWMCOMPOSITIONCHANGED = 0x031E;
+    public const int HTTRANSPARENT = -1;
     public const int HTCAPTION = 2;
+    public const int MA_NOACTIVATE = 3;
+    public const uint CS_VREDRAW = 0x0001;
+    public const uint CS_HREDRAW = 0x0002;
+
+    public const int WMSZ_LEFT = 1;
+    public const int WMSZ_RIGHT = 2;
+    public const int WMSZ_TOP = 3;
+    public const int WMSZ_TOPLEFT = 4;
+    public const int WMSZ_TOPRIGHT = 5;
+    public const int WMSZ_BOTTOM = 6;
+    public const int WMSZ_BOTTOMLEFT = 7;
+    public const int WMSZ_BOTTOMRIGHT = 8;
+    public const int VK_SHIFT = 0x10;
 
     public const uint TME_LEAVE = 0x00000002;
     public const uint TME_NONCLIENT = 0x00000010;
@@ -33,7 +56,15 @@ public static class Win32Native
     public const uint WS_EX_TRANSPARENT = 0x00000020;
     public const uint WS_EX_TOOLWINDOW = 0x00000080;
     public const uint WS_EX_TOPMOST = 0x00000008;
+    public const uint WS_EX_LAYERED = 0x00080000;
     public const uint WS_EX_NOACTIVATE = 0x08000000;
+    public const uint WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
+    public const uint LWA_ALPHA = 0x00000002;
+
+    public const int SM_XVIRTUALSCREEN = 76;
+    public const int SM_YVIRTUALSCREEN = 77;
+    public const int SM_CXVIRTUALSCREEN = 78;
+    public const int SM_CYVIRTUALSCREEN = 79;
 
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
@@ -41,15 +72,21 @@ public static class Win32Native
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_HIDEWINDOW = 0x0080;
+    public const uint SWP_NOCOPYBITS = 0x0100;
+    public const uint SWP_NOOWNERZORDER = 0x0200;
+    public const uint SWP_NOSENDCHANGING = 0x0400;
     public const int SW_HIDE = 0;
 
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public static readonly IntPtr HWND_NOTOPMOST = new(-2);
 
+    public const int DWMWA_NCRENDERING_POLICY = 2;
+    public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
     public const int DWMWA_CLOAK = 13;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_BORDER_COLOR = 34;
+    public const uint DWMNCRP_DISABLED = 1;
     public const uint DWMWCP_DONOTROUND = 1;
     public const uint DWMWCP_ROUND = 2;
     public const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
@@ -70,6 +107,18 @@ public static class Win32Native
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WINDOWPOS
+    {
+        public IntPtr hwnd;
+        public IntPtr hwndInsertAfter;
+        public int x;
+        public int y;
+        public int cx;
+        public int cy;
+        public uint flags;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct MINMAXINFO
@@ -178,6 +227,12 @@ public static class Win32Native
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
     [DllImport("user32.dll")]
+    public static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
     public static extern IntPtr BeginDeferWindowPos(int nNumWindows);
 
     [DllImport("user32.dll")]
@@ -204,6 +259,9 @@ public static class Win32Native
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    public static extern short GetKeyState(int nVirtKey);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT lpEventTrack);
@@ -247,11 +305,17 @@ public static class Win32Native
     public static IntPtr MakeLParam(int x, int y) =>
         unchecked((IntPtr)(long)(uint)(((y & 0xFFFF) << 16) | (x & 0xFFFF)));
 
+    [DllImport("user32.dll")]
+    public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, [MarshalAs(UnmanagedType.Bool)] bool bRedraw);
+
     [DllImport("gdi32.dll")]
     public static extern IntPtr GetStockObject(int fnObject);
 
     [DllImport("gdi32.dll")]
     public static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
+
+    [DllImport("gdi32.dll")]
+    public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int cx, int cy);
 
     [DllImport("gdi32.dll")]
     public static extern bool DeleteObject(IntPtr hObject);
@@ -270,6 +334,12 @@ public static class Win32Native
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref uint val, int size);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out uint val, int size);
+
+    [DllImport("dcomp.dll")]
+    public static extern int DCompositionCreateDevice(IntPtr dxgiDevice, ref Guid iid, out IntPtr dcompositionDevice);
 
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     public static extern int StrCmpLogicalW(string x, string y);
@@ -320,6 +390,41 @@ public static class Win32Native
     {
         if (hwnd == IntPtr.Zero) return;
         DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref bgrColor, 4);
+    }
+
+    public static void SetDarkMode(IntPtr hwnd, bool dark)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        uint val = dark ? 1u : 0u;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref val, 4);
+    }
+
+    public static void DisableTransitions(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        uint val = 1u;
+        DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref val, 4);
+    }
+
+    public static bool IsSystemDarkMode()
+    {
+        try
+        {
+            object? val = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "AppsUseLightTheme",
+                1);
+            if (val is int i) return i == 0;
+        }
+        catch { }
+        return false;
+    }
+
+    public static void DisableNcRendering(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        uint val = DWMNCRP_DISABLED;
+        DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, ref val, 4);
     }
 
     public static void SetNoBorder(IntPtr hwnd)

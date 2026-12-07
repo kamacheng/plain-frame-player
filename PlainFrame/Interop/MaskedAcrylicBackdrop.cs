@@ -44,6 +44,8 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
     private Wuc.CompositionVisualSurface? _maskSurface;
     private Wuc.CompositionSurfaceBrush? _maskSurfaceBrush;
     private Wuc.CompositionMaskBrush? _maskBrush;
+    private Wuc.CompositionBrush? _sourceAcrylicBrush;
+    private bool _maskSizeDirty;
 
     private Wuc.SpriteVisual? _homeMask;
     private Wuc.SpriteVisual? _sidebarMask;
@@ -97,6 +99,9 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
             Win32Native.DwmEnableBlurBehindWindow(_hwnd, ref bb);
             Win32Native.DeleteObject(rgn);
         }
+
+        // Match DWM drop-shadow weight to Windows' actual Light/Dark desktop theme
+        Win32Native.SetDarkMode(_hwnd, Win32Native.IsSystemDarkMode());
     }
 
     protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
@@ -196,6 +201,7 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
         if (_compositor is null)
         {
             _compositor = acrylicBrush.Compositor;
+            _sourceAcrylicBrush = acrylicBrush;
             var white = _compositor.CreateColorBrush(Color.FromArgb(255, 255, 255, 255));
 
             float pw = MathF.Max(1f, MathF.Round(_winW * _scale));
@@ -224,7 +230,10 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
             _maskSurface.SourceSize = new Vector2(pw, ph);
 
             _maskSurfaceBrush = _compositor.CreateSurfaceBrush(_maskSurface);
-            _maskSurfaceBrush.Stretch = Wuc.CompositionStretch.Fill;
+            _maskSurfaceBrush.Stretch = Wuc.CompositionStretch.None;
+            _maskSurfaceBrush.HorizontalAlignmentRatio = 0f;
+            _maskSurfaceBrush.VerticalAlignmentRatio = 0f;
+            _maskSurfaceBrush.Scale = new Vector2(1f / _scale, 1f / _scale);
 
             _maskBrush = _compositor.CreateMaskBrush();
             _maskBrush.Source = acrylicBrush;
@@ -236,12 +245,13 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
             SetMenuRect(_menuRect.vis, _menuRect.x, _menuRect.y, _menuRect.w, _menuRect.h, _menuRect.opacity);
 
             ReapplyDwmTransparency();
-            _windowTarget.SystemBackdrop = _maskBrush;
+            _windowTarget.SystemBackdrop = _homeVisible ? _sourceAcrylicBrush : _maskBrush;
         }
         else if (_maskBrush is not null && !ReferenceEquals(acrylicBrush, _maskBrush))
         {
+            _sourceAcrylicBrush = acrylicBrush;
             _maskBrush.Source = acrylicBrush;
-            _windowTarget.SystemBackdrop = _maskBrush;
+            _windowTarget.SystemBackdrop = _homeVisible ? _sourceAcrylicBrush : _maskBrush;
         }
     }
 
@@ -263,10 +273,15 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
     {
         if (!_usingWindowCapture || _windowTarget is null || _maskBrush is null || _disposed) return;
         var current = _windowTarget.SystemBackdrop;
-        if (current is not null && !ReferenceEquals(current, _maskBrush))
+        if (current is not null && !ReferenceEquals(current, _maskBrush) && !ReferenceEquals(current, _sourceAcrylicBrush))
         {
+            _sourceAcrylicBrush = current;
             _maskBrush.Source = current;
-            _windowTarget.SystemBackdrop = _maskBrush;
+        }
+        var target = _homeVisible ? (_sourceAcrylicBrush ?? _maskBrush) : _maskBrush;
+        if (!ReferenceEquals(_windowTarget.SystemBackdrop, target))
+        {
+            _windowTarget.SystemBackdrop = target;
         }
     }
 
@@ -292,22 +307,46 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
         _winH = (float)dipH;
         _scale = (float)Math.Clamp(rasterizationScale, 1.0, 4.0);
 
+        // On Home screen, the full-window acrylic brush is bound directly so resizing never
+        // reallocates the offscreen CompositionVisualSurface GPU mask texture.
+        if (_homeVisible)
+        {
+            _maskSizeDirty = true;
+            return;
+        }
+
+        ApplyMaskSurfaceSize();
+        EnsureMaskAttached();
+    }
+
+    private void ApplyMaskSurfaceSize()
+    {
+        _maskSizeDirty = false;
         float pw = MathF.Max(1f, MathF.Round(_winW * _scale));
         float ph = MathF.Max(1f, MathF.Round(_winH * _scale));
 
         if (_maskRoot is not null) _maskRoot.Size = new Vector2(pw, ph);
         if (_homeMask is not null) _homeMask.Size = new Vector2(pw, ph);
         if (_maskSurface is not null) _maskSurface.SourceSize = new Vector2(pw, ph);
+        if (_maskSurfaceBrush is not null) _maskSurfaceBrush.Scale = new Vector2(1f / _scale, 1f / _scale);
         if (_oscGeom is not null) _oscGeom.CornerRadius = new Vector2(12f * _scale, 12f * _scale);
         if (_settingsGeom is not null) _settingsGeom.CornerRadius = new Vector2(10f * _scale, 10f * _scale);
         if (_menuGeom is not null) _menuGeom.CornerRadius = new Vector2(10f * _scale, 10f * _scale);
-        EnsureMaskAttached();
     }
 
     public void SetHomeVisible(bool visible)
     {
         _homeVisible = visible;
         if (_homeMask is not null) _homeMask.IsVisible = visible;
+        if (!visible && _maskSizeDirty) ApplyMaskSurfaceSize();
+        if (_windowTarget is not null && _maskBrush is not null && !_disposed)
+        {
+            var target = visible ? (_sourceAcrylicBrush ?? _maskBrush) : _maskBrush;
+            if (!ReferenceEquals(_windowTarget.SystemBackdrop, target))
+            {
+                _windowTarget.SystemBackdrop = target;
+            }
+        }
     }
 
     public void SetOscRect(bool visible, double x, double y, double w, double h, float opacity = 1f)

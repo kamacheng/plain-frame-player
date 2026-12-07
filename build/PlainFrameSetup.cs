@@ -189,7 +189,7 @@ namespace PlainFrameSetup
         public static string GetAppVersion()
         {
             var ver = Assembly.GetExecutingAssembly().GetName().Version;
-            return ver != null ? (ver.Major + "." + ver.Minor + "." + ver.Build) : "0.2.2";
+            return ver != null ? (ver.Major + "." + ver.Minor + "." + ver.Build) : "0.3.0";
         }
 
         public static string GetSelfExePath()
@@ -398,6 +398,166 @@ namespace PlainFrameSetup
             WriteRegistry(targetDir, appExe, iconIco, uninstExe, totalUncompressed, registerVideoFormats);
 
             reportProgress(1.0, isZh ? "安装完成" : "Complete");
+        }
+
+        public static void SilentUpdate(string targetDir, int waitPid, bool isPortable, bool relaunch, bool cleanupSelf)
+        {
+            string selfExe = GetSelfExePath();
+            long payloadOff, payloadLen;
+            if (!TryFindPayload(selfExe, out payloadOff, out payloadLen))
+            {
+                throw new InvalidOperationException("Installer payload is missing or corrupted.");
+            }
+
+            if (waitPid > 0)
+            {
+                try
+                {
+                    var parent = Process.GetProcessById(waitPid);
+                    if (!parent.HasExited) parent.WaitForExit(5000);
+                }
+                catch { }
+            }
+
+            StopRunningInstances();
+            Thread.Sleep(220);
+
+            Directory.CreateDirectory(targetDir);
+
+            // Clean old app/ directory with short retries so transient file locks right after exit never abort update
+            string appDir = System.IO.Path.Combine(targetDir, "app");
+            if (Directory.Exists(appDir))
+            {
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    try
+                    {
+                        Directory.Delete(appDir, true);
+                        break;
+                    }
+                    catch
+                    {
+                        Thread.Sleep(200);
+                    }
+                }
+            }
+
+            long totalUncompressed = 0;
+            using (var fs = new FileStream(selfExe, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var sub = new SubStream(fs, payloadOff, payloadLen))
+            using (var zip = new ZipArchive(sub, ZipArchiveMode.Read))
+            {
+                foreach (var entry in zip.Entries) totalUncompressed += entry.Length;
+                if (totalUncompressed <= 0) totalUncompressed = 1;
+
+                byte[] buf = new byte[65536];
+                foreach (var entry in zip.Entries)
+                {
+                    string rel = entry.FullName.Replace('/', '\\');
+                    if (rel.StartsWith("PlainFrame\\", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rel = rel.Substring("PlainFrame\\".Length);
+                    }
+                    if (string.IsNullOrEmpty(rel)) continue;
+
+                    string outPath = System.IO.Path.Combine(targetDir, rel);
+                    if (rel.EndsWith("\\", StringComparison.Ordinal))
+                    {
+                        Directory.CreateDirectory(outPath);
+                        continue;
+                    }
+
+                    string parent = System.IO.Path.GetDirectoryName(outPath);
+                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+                    for (int attempt = 0; attempt < 5; attempt++)
+                    {
+                        try
+                        {
+                            using (var es = entry.Open())
+                            using (var os = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                            {
+                                int n;
+                                while ((n = es.Read(buf, 0, buf.Length)) > 0)
+                                {
+                                    os.Write(buf, 0, n);
+                                }
+                            }
+                            break;
+                        }
+                        catch
+                        {
+                            if (attempt == 4) throw;
+                            Thread.Sleep(200);
+                        }
+                    }
+                }
+            }
+
+            string appExe = System.IO.Path.Combine(targetDir, "app", "PlainFrame.exe");
+            string iconIco = System.IO.Path.Combine(targetDir, "app", "icon.ico");
+
+            if (!isPortable)
+            {
+                // Refresh 80KB Uninstall.exe stub and versioned HKCU registry entries without altering user's shortcuts
+                string uninstExe = System.IO.Path.Combine(targetDir, "Uninstall.exe");
+                using (var src = new FileStream(selfExe, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var dst = new FileStream(uninstExe, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    byte[] buf = new byte[65536];
+                    long remaining = payloadOff;
+                    while (remaining > 0)
+                    {
+                        int toRead = (int)Math.Min(buf.Length, remaining);
+                        int n = src.Read(buf, 0, toRead);
+                        if (n <= 0) break;
+                        dst.Write(buf, 0, n);
+                        remaining -= n;
+                    }
+                }
+
+                bool hadVideoReg = false;
+                try
+                {
+                    using (var ra = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications"))
+                    {
+                        if (ra != null && ra.GetValue(RegAppName) != null) hadVideoReg = true;
+                    }
+                }
+                catch { }
+
+                WriteRegistry(targetDir, appExe, iconIco, uninstExe, totalUncompressed, hadVideoReg);
+            }
+
+            if (relaunch && File.Exists(appExe))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(appExe)
+                    {
+                        WorkingDirectory = System.IO.Path.GetDirectoryName(appExe),
+                        UseShellExecute = true
+                    });
+                }
+                catch { }
+            }
+
+            if (cleanupSelf)
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = "/c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + selfExe + "\"",
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    };
+                    Process.Start(psi);
+                }
+                catch { }
+            }
         }
 
         private static void WriteRegistry(string installDir, string appExe, string iconIco, string uninstExe, long sizeBytes, bool registerVideos)
@@ -1621,13 +1781,51 @@ namespace PlainFrameSetup
             bool hasUninstallFlag = false;
             bool silent = false;
             bool purgeConfig = false;
-            foreach (string a in args)
+            string updateDir = null;
+            int waitPid = 0;
+            bool isPortable = false;
+            bool relaunch = false;
+            bool cleanupSelf = false;
+
+            for (int i = 0; i < args.Length; i++)
             {
+                string a = args[i];
                 if (string.Equals(a, "--uninstall", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(a, "/uninstall", StringComparison.OrdinalIgnoreCase)) hasUninstallFlag = true;
-                if (string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase)) silent = true;
-                if (string.Equals(a, "--purge-config", StringComparison.OrdinalIgnoreCase)) purgeConfig = true;
+                else if (string.Equals(a, "/S", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase)) silent = true;
+                else if (string.Equals(a, "--purge-config", StringComparison.OrdinalIgnoreCase)) purgeConfig = true;
+                else if (string.Equals(a, "--portable", StringComparison.OrdinalIgnoreCase)) isPortable = true;
+                else if (string.Equals(a, "--relaunch", StringComparison.OrdinalIgnoreCase)) relaunch = true;
+                else if (string.Equals(a, "--cleanup-self", StringComparison.OrdinalIgnoreCase)) cleanupSelf = true;
+                else if (string.Equals(a, "--update", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    updateDir = args[++i];
+                }
+                else if (string.Equals(a, "--wait-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    int parsed;
+                    if (int.TryParse(args[++i], out parsed)) waitPid = parsed;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(updateDir))
+            {
+                try
+                {
+                    SetupEngine.SilentUpdate(updateDir, waitPid, isPortable, relaunch, cleanupSelf);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    bool zh = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+                    MessageBox.Show(
+                        (zh ? "自动更新失败：" : "Auto-update failed: ") + ex.Message,
+                        "Plain Frame",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                    return 1;
+                }
             }
 
             long pOff, pLen;

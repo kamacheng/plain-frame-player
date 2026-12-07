@@ -55,15 +55,16 @@
                 PointerWheelChanged="VideoCanvas_PointerWheelChanged"
                 RightTapped="VideoCanvas_RightTapped" />
 
-            <!-- 2. Home Empty State (Ambient glow + Folded Titanium Ribbon Emblem + Open File) -->
+            <!-- 2. Home Empty State (Proposal 2: Emblem + Title + Inline Dual Actions + Minimal Drop Hint) -->
             <StackPanel
                 x:Name="EmptyStatePanel"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
-                Spacing="20"
+                Spacing="22"
+                PointerPressed="EmptyStatePanel_PointerPressed"
                 RightTapped="VideoCanvas_RightTapped">
-                <StackPanel Spacing="14" HorizontalAlignment="Center">
-                    <Grid Width="136" Height="116" HorizontalAlignment="Center">
+                <StackPanel Spacing="12" HorizontalAlignment="Center">
+                    <Grid Width="136" Height="112" HorizontalAlignment="Center">
                         <!-- Whisper-quiet ambient luminance halo behind emblem -->
                         <Ellipse Width="124" Height="124" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                             <Ellipse.Fill>
@@ -75,7 +76,7 @@
                             </Ellipse.Fill>
                         </Ellipse>
 
-                        <Viewbox Width="92" Height="92" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Viewbox Width="90" Height="90" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Canvas Width="128" Height="128">
                                 <Path Data="M36,30 C36,21 46,18 53,23 L53,105 C46,110 36,107 36,98 Z">
                                     <Path.Fill>
@@ -114,40 +115,104 @@
                         HorizontalAlignment="Center" />
                 </StackPanel>
 
-                <StackPanel Spacing="12" HorizontalAlignment="Center">
-                    <Button
-                        x:Name="HomeOpenBtn"
-                        Click="OpenFileBtn_Click"
-                        HorizontalAlignment="Center"
-                        Padding="24,9"
-                        CornerRadius="8"
-                        Background="#1AFFFFFF"
-                        BorderBrush="{StaticResource GlassSpecularBorder}"
-                        BorderThickness="1"
-                        Foreground="#F5FFFFFF"
-                        RenderTransformOrigin="0.5,0.5">
-                        <Button.RenderTransform>
-                            <ScaleTransform />
-                        </Button.RenderTransform>
-                        <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-                            <Viewbox Width="15" Height="15">
-                                <Canvas Width="24" Height="24">
-                                    <Path
-                                        Data="M12,15 V4 M8,8 L12,4 L16,8 M4,15 V18 A2,2 0 0,0 6,20 H18 A2,2 0 0,0 20,18 V15"
-                                        Stroke="#ECFFFFFF"
-                                        StrokeThickness="1.8"
-                                        StrokeStartLineCap="Round"
-                                        StrokeEndLineCap="Round"
-                                        StrokeLineJoin="Round" />
-                                </Canvas>
-                            </Viewbox>
-                            <TextBlock x:Name="HomeOpenText" Text="打开文件" FontSize="13" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
+                <StackPanel Spacing="14" HorizontalAlignment="Center">
+                    <!-- Inline Dual-Action Row: Primary Open File + Subtle Quick-Restore Last Directory -->
+                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+                        <Button
+                            x:Name="HomeOpenBtn"
+                            Click="OpenFileBtn_Click"
+                            Padding="22,8.5"
+                            CornerRadius="8"
+                            Background="#20FFFFFF"
+                            BorderBrush="{StaticResource GlassSpecularBorder}"
+                            BorderThickness="1"
+                            Foreground="#F5FFFFFF"
+                            RenderTransformOrigin="0.5,0.5"
+                            PointerPressed="MicroBtn_PointerPressed"
+                            PointerReleased="MicroBtn_PointerReleased"
+                            PointerExited="MicroBtn_PointerReleased">
+                            <Button.RenderTransform>
+                                <ScaleTransform />
+                            </Button.RenderTransform>
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Viewbox Width="15" Height="15">
+                                    <Canvas Width="24" Height="24">
+                                        <Path
+                                            Data="M12,15 V4 M8,8 L12,4 L16,8 M4,15 V18 A2,2 0 0,0 6,20 H18 A2,2 0 0,0 20,18 V15"
+                                            Stroke="#ECFFFFFF"
+                                            StrokeThickness="1.8"
+                                            StrokeStartLineCap="Round"
+                                            StrokeEndLineCap="Round"
+                                            StrokeLineJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock x:Name="HomeOpenText" Text="打开文件" FontSize="13" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button
+                            x:Name="HomeLastDirBtn"
+                            Click="HomeLastDirBtn_Click"
+                            Visibility="Collapsed"
+                            Padding="15,8.5"
+                            CornerRadius="8"
+                            Background="#0EFFFFFF"
+                            BorderBrush="#22FFFFFF"
+                            BorderThickness="1"
+                            Foreground="#D2FFFFFF"
+                            RenderTransformOrigin="0.5,0.5"
+                            PointerPressed="MicroBtn_PointerPressed"
+                            PointerReleased="MicroBtn_PointerReleased"
+                            PointerExited="MicroBtn_PointerReleased">
+                            <Button.RenderTransform>
+                                <ScaleTransform />
+                            </Button.RenderTransform>
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Viewbox Width="14" Height="14">
+                                    <Canvas Width="24" Height="24">
+                                        <Path
+                                            Data="M3,7 A2,2 0 0,1 5,5 H9 L11,7 H19 A2,2 0 0,1 21,9 V17 A2,2 0 0,1 19,19 H5 A2,2 0 0,1 3,17 Z"
+                                            Stroke="#B8FFFFFF"
+                                            StrokeThickness="1.7"
+                                            StrokeStartLineCap="Round"
+                                            StrokeEndLineCap="Round"
+                                            StrokeLineJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock
+                                        x:Name="HomeLastDirPrefixText"
+                                        Text="上次目录 · "
+                                        FontSize="12.5"
+                                        Foreground="#A6FFFFFF"
+                                        VerticalAlignment="Center" />
+                                    <TextBlock
+                                        x:Name="HomeLastDirNameText"
+                                        Text=""
+                                        FontSize="12.5"
+                                        Foreground="#F0FFFFFF"
+                                        MaxWidth="156"
+                                        TextTrimming="CharacterEllipsis"
+                                        VerticalAlignment="Center" />
+                                </StackPanel>
+                                <Viewbox Width="11" Height="11" Margin="1,0,0,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path
+                                            Data="M9,6 L15,12 L9,18"
+                                            Stroke="#88FFFFFF"
+                                            StrokeThickness="2"
+                                            StrokeStartLineCap="Round"
+                                            StrokeEndLineCap="Round"
+                                            StrokeLineJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
 
                     <TextBlock
                         x:Name="EmptyHintText"
-                        Text="拖放本地视频至此，或按 Ctrl+O 打开"
+                        Text="拖拽视频至此"
                         FontSize="11.5"
                         Foreground="#56FFFFFF"
                         HorizontalAlignment="Center"
@@ -507,9 +572,9 @@
                             <Button
                                 x:Name="TabPlaylistBtn"
                                 Click="TabPlaylistBtn_Click"
-                                MinWidth="76"
+                                MinWidth="62"
                                 Height="36"
-                                Padding="14,0"
+                                Padding="10,0"
                                 CornerRadius="6"
                                 Background="Transparent"
                                 BorderThickness="0"
@@ -521,9 +586,9 @@
                             <Button
                                 x:Name="TabTracksBtn"
                                 Click="TabTracksBtn_Click"
-                                MinWidth="76"
+                                MinWidth="62"
                                 Height="36"
-                                Padding="14,0"
+                                Padding="10,0"
                                 CornerRadius="6"
                                 Background="Transparent"
                                 BorderThickness="0"
@@ -568,14 +633,33 @@
                     </Button>
                 </Grid>
 
-                <!-- TAB 1: Playlist -->
+                <!-- TAB 1: Playlist & Directory Browser -->
                 <Grid x:Name="PlaylistTabHost" Grid.Row="1">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="40" />
                     </Grid.RowDefinitions>
 
-                    <Grid Grid.Row="0">
+                    <!-- Pure Minimal Directory Path Strip (Dir Option C) -->
+                    <Border
+                        x:Name="BrowsePathBar"
+                        Grid.Row="0"
+                        Height="28"
+                        Padding="12,0"
+                        BorderBrush="#10FFFFFF"
+                        BorderThickness="0,0,0,1"
+                        Visibility="Collapsed">
+                        <TextBlock
+                            x:Name="BrowsePathText"
+                            FontSize="11.5"
+                            Foreground="#88FFFFFF"
+                            VerticalAlignment="Center"
+                            TextTrimming="CharacterEllipsis" />
+                    </Border>
+
+                    <Grid Grid.Row="1">
                         <TextBlock
                             x:Name="PlaylistEmptyText"
                             Text="播放列表为空"
@@ -608,8 +692,51 @@
                         </Border>
                     </Grid>
 
+                    <!-- Bottom Quick-Locate Now Playing Strip (shown only when browsing away from active folder) -->
+                    <Border
+                        x:Name="NowPlayingJumpBar"
+                        Grid.Row="2"
+                        Height="32"
+                        Padding="12,0,10,0"
+                        Background="#0FFFFFFF"
+                        BorderBrush="#14FFFFFF"
+                        BorderThickness="0,1,0,0"
+                        Visibility="Collapsed"
+                        PointerEntered="NowPlayingJumpBar_PointerEntered"
+                        PointerExited="NowPlayingJumpBar_PointerExited"
+                        Tapped="NowPlayingJumpBar_Tapped">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                Grid.Column="0"
+                                Text="▶"
+                                FontSize="8.5"
+                                Foreground="#ECFFFFFF"
+                                VerticalAlignment="Center"
+                                Margin="0,0,8,0" />
+                            <TextBlock
+                                x:Name="NowPlayingJumpText"
+                                Grid.Column="1"
+                                FontSize="11.5"
+                                Foreground="#D4FFFFFF"
+                                VerticalAlignment="Center"
+                                TextTrimming="CharacterEllipsis"
+                                Margin="0,0,8,0" />
+                            <Viewbox Grid.Column="2" Width="12.5" Height="12.5" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Ellipse Canvas.Left="5" Canvas.Top="5" Width="14" Height="14" Stroke="#7EFFFFFF" StrokeThickness="1.7" />
+                                    <Ellipse Canvas.Left="10" Canvas.Top="10" Width="4" Height="4" Fill="#A8FFFFFF" />
+                                </Canvas>
+                            </Viewbox>
+                        </Grid>
+                    </Border>
+
                     <!-- 40px minimal pure-icon playlist footer with pill active highlights -->
-                    <Grid Grid.Row="1" BorderBrush="#14FFFFFF" BorderThickness="0,1,0,0" Padding="10,0">
+                    <Grid Grid.Row="3" BorderBrush="#14FFFFFF" BorderThickness="0,1,0,0" Padding="10,0">
                         <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Left" VerticalAlignment="Center">
                             <Button
                                 x:Name="RepeatBtn"
@@ -648,19 +775,20 @@
                             </Button>
 
                             <Button
-                                x:Name="ToggleDurBtn"
-                                Click="ToggleDurBtn_Click"
+                                x:Name="SortBtn"
+                                Click="SortBtn_Click"
+                                PointerEntered="SortBtn_PointerEntered"
+                                PointerExited="SortBtn_PointerExited"
                                 Width="30"
                                 Height="28"
                                 Padding="0"
                                 CornerRadius="6"
                                 Background="Transparent"
                                 BorderThickness="0"
-                                ToolTipService.ToolTip="显隐视频时长 (F4)">
-                                <Viewbox Width="13.5" Height="13.5">
+                                ToolTipService.ToolTip="排序">
+                                <Viewbox Width="14" Height="14">
                                     <Canvas Width="24" Height="24">
-                                        <Ellipse x:Name="IconDurCircle" Canvas.Left="3" Canvas.Top="3" Width="18" Height="18" Stroke="#88FFFFFF" StrokeThickness="1.8" />
-                                        <Path x:Name="IconDurHand" Data="M12,7 V12 L15,14" Stroke="#88FFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        <Path x:Name="IconSort" Data="M4,6 H15 M4,12 H12 M4,18 H9 M17,5 V19 M17,19 L14,16 M17,19 L20,16" Stroke="#88FFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
                                     </Canvas>
                                 </Viewbox>
                             </Button>
@@ -702,6 +830,76 @@
                             </Button>
                         </StackPanel>
                     </Grid>
+
+                    <!-- Ultra-Slim 106px Sort Popover (Sort Option A, auto-hides on pointer leave) -->
+                    <Border
+                        x:Name="SortPopover"
+                        Grid.RowSpan="4"
+                        Width="106"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Bottom"
+                        Margin="10,0,0,45"
+                        Padding="4"
+                        CornerRadius="8"
+                        Background="#EB181A20"
+                        BorderBrush="{StaticResource GlassFloatingBorder}"
+                        BorderThickness="1"
+                        Visibility="Collapsed"
+                        PointerEntered="SortPopover_PointerEntered"
+                        PointerExited="SortPopover_PointerExited">
+                        <StackPanel Spacing="1">
+                            <Button
+                                x:Name="SortNameBtn"
+                                Click="SortOption_Click"
+                                Tag="name"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                Height="28"
+                                Padding="8,0"
+                                CornerRadius="5"
+                                Background="Transparent"
+                                BorderThickness="0">
+                                <Grid>
+                                    <TextBlock x:Name="SortNameLabel" Text="名称" FontSize="12" Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SortNameArrow" Text="↑" FontSize="11.5" Foreground="#F2FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                            </Button>
+
+                            <Button
+                                x:Name="SortTimeBtn"
+                                Click="SortOption_Click"
+                                Tag="mtime"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                Height="28"
+                                Padding="8,0"
+                                CornerRadius="5"
+                                Background="Transparent"
+                                BorderThickness="0">
+                                <Grid>
+                                    <TextBlock x:Name="SortTimeLabel" Text="时间" FontSize="12" Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SortTimeArrow" Text="" FontSize="11.5" Foreground="#F2FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                            </Button>
+
+                            <Button
+                                x:Name="SortDurBtn"
+                                Click="SortOption_Click"
+                                Tag="duration"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                Height="28"
+                                Padding="8,0"
+                                CornerRadius="5"
+                                Background="Transparent"
+                                BorderThickness="0">
+                                <Grid>
+                                    <TextBlock x:Name="SortDurLabel" Text="时长" FontSize="12" Foreground="#B8FFFFFF" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SortDurArrow" Text="" FontSize="11.5" Foreground="#F2FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+                            </Button>
+                        </StackPanel>
+                    </Border>
                 </Grid>
 
                 <!-- TAB 2: Audio & Subtitles + Smooth Collapsible Adjust Drawer -->
@@ -1222,20 +1420,98 @@
                                 </Viewbox>
 
                                 <TextBlock Text="Plain Frame" FontSize="17" FontWeight="SemiBold" Foreground="#F5FFFFFF" HorizontalAlignment="Center" Margin="0,4,0,0" />
-                                <TextBlock x:Name="AboutVersionText" Text="v0.2.2" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="#88FFFFFF" HorizontalAlignment="Center" />
-                                <Button
-                                    x:Name="CheckUpdateBtn"
-                                    Content="检查更新"
-                                    Click="CheckUpdateBtn_Click"
+                                <TextBlock x:Name="AboutVersionText" Text="v0.3.0" FontSize="12" Typography.NumeralAlignment="Tabular" Foreground="#88FFFFFF" HorizontalAlignment="Center" />
+
+                                <StackPanel x:Name="UpdateBtnRow" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,10,0,0">
+                                    <Button
+                                        x:Name="CheckUpdateBtn"
+                                        Content="检查更新"
+                                        Click="CheckUpdateBtn_Click"
+                                        Padding="16,6"
+                                        CornerRadius="7"
+                                        Background="#18FFFFFF"
+                                        BorderBrush="{StaticResource GlassSpecularBorder}"
+                                        BorderThickness="1"
+                                        Foreground="#ECFFFFFF"
+                                        FontSize="12" />
+                                    <Button
+                                        x:Name="UpdateGitHubBtn"
+                                        Content="GitHub ↗"
+                                        Click="UpdateGitHubBtn_Click"
+                                        Padding="12,6"
+                                        CornerRadius="7"
+                                        Background="#12FFFFFF"
+                                        BorderBrush="{StaticResource GlassSpecularBorder}"
+                                        BorderThickness="1"
+                                        Foreground="#C8FFFFFF"
+                                        FontSize="12"
+                                        Visibility="Collapsed" />
+                                </StackPanel>
+
+                                <TextBlock
+                                    x:Name="UpdateHintText"
+                                    Text=""
+                                    FontSize="11.5"
+                                    Foreground="#72FFFFFF"
                                     HorizontalAlignment="Center"
+                                    TextAlignment="Center"
+                                    Margin="0,2,0,0"
+                                    Visibility="Collapsed" />
+
+                                <!-- In-App Download & Silent Install Progress -->
+                                <StackPanel
+                                    x:Name="UpdateProgressHost"
+                                    Width="264"
+                                    Spacing="8"
                                     Margin="0,10,0,0"
-                                    Padding="16,6"
-                                    CornerRadius="7"
-                                    Background="#18FFFFFF"
-                                    BorderBrush="{StaticResource GlassSpecularBorder}"
-                                    BorderThickness="1"
-                                    Foreground="#ECFFFFFF"
-                                    FontSize="12" />
+                                    HorizontalAlignment="Center"
+                                    Visibility="Collapsed">
+                                    <Grid>
+                                        <TextBlock
+                                            x:Name="UpdateSpeedText"
+                                            Text=""
+                                            FontSize="11.5"
+                                            Typography.NumeralAlignment="Tabular"
+                                            Foreground="#D0FFFFFF"
+                                            HorizontalAlignment="Left" />
+                                        <TextBlock
+                                            x:Name="UpdatePctText"
+                                            Text="0%"
+                                            FontSize="11.5"
+                                            Typography.NumeralAlignment="Tabular"
+                                            Foreground="#8CFFFFFF"
+                                            HorizontalAlignment="Right" />
+                                    </Grid>
+                                    <Grid x:Name="UpdateTrack" Height="3">
+                                        <Border CornerRadius="1.5" Background="#20FFFFFF" />
+                                        <Border x:Name="UpdateFill" Width="0" HorizontalAlignment="Left" CornerRadius="1.5" Background="#EBFFFFFF" />
+                                    </Grid>
+                                    <Grid>
+                                        <Button
+                                            x:Name="UpdateFallbackLinkBtn"
+                                            Click="UpdateGitHubBtn_Click"
+                                            Content="前往 GitHub ↗"
+                                            FontSize="11"
+                                            Foreground="#6AFFFFFF"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Padding="0,2"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Center" />
+                                        <Button
+                                            x:Name="UpdateCancelBtn"
+                                            Click="UpdateCancelBtn_Click"
+                                            Content="取消"
+                                            FontSize="11"
+                                            Foreground="#B8FFFFFF"
+                                            Background="#14FFFFFF"
+                                            BorderThickness="0"
+                                            CornerRadius="5"
+                                            Padding="8,2"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Center" />
+                                    </Grid>
+                                </StackPanel>
                             </StackPanel>
                         </Grid>
                     </Border>

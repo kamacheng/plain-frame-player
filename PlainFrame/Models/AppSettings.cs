@@ -23,6 +23,7 @@ public sealed class WindowMemory
     public bool Mute { get; set; }
     public string RepeatMode { get; set; } = "off"; // off | all | one
     public int RightPanelWidth { get; set; } = 296;
+    public string? LastOpenedDir { get; set; }
 }
 
 public sealed class StoredData
@@ -132,10 +133,11 @@ public sealed class SettingsStore
         if (d.Settings.Hwdec is not ("auto" or "auto-copy" or "no")) d.Settings.Hwdec = "auto";
         if (d.Settings.UiLanguage is not ("system" or "zh-CN" or "en")) d.Settings.UiLanguage = "system";
 
-        d.Window.Width = Math.Clamp(d.Window.Width, 680, 7680);
+        d.Window.Width = Math.Clamp(d.Window.Width, 380, 7680);
         d.Window.Height = Math.Clamp(d.Window.Height, 360, 4320);
         d.Window.Volume = Math.Clamp(d.Window.Volume, 0, 100);
-        d.Window.RightPanelWidth = Math.Clamp(d.Window.RightPanelWidth, 248, 480);
+        d.Window.RightPanelWidth = Math.Clamp(d.Window.RightPanelWidth, 220, 480);
         if (d.Window.RepeatMode is not ("off" or "all" or "one")) d.Window.RepeatMode = "off";
+        if (string.IsNullOrWhiteSpace(d.Window.LastOpenedDir)) d.Window.LastOpenedDir = null;
     }
 }

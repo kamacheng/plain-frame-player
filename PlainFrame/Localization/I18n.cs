@@ -14,7 +14,8 @@ public static class I18n
         ["win.close"] = "关闭",
 
         ["empty.openFile"] = "打开文件",
-        ["empty.hint"] = "拖放本地视频至此，或按 Ctrl+O 打开",
+        ["empty.lastDirPrefix"] = "上次目录 · ",
+        ["empty.hint"] = "拖拽视频至此",
 
         ["osc.play"] = "播放",
         ["osc.pause"] = "暂停",
@@ -44,9 +45,16 @@ public static class I18n
         ["panel.reset"] = "重置",
 
         ["pl.empty"] = "播放列表为空",
+        ["pl.emptyFolder"] = "此文件夹暂无视频",
         ["pl.addTooltip"] = "添加视频",
         ["pl.clearTooltip"] = "清空列表",
-        ["pl.showDur"] = "显隐视频时长 (F4)",
+        ["pl.sortTooltip"] = "排序",
+        ["pl.sortName"] = "名称",
+        ["pl.sortTime"] = "时间",
+        ["pl.sortDuration"] = "时长",
+        ["pl.thisPc"] = "此电脑",
+        ["pl.localDisk"] = "本地磁盘",
+        ["pl.backToPlaying"] = "点击定位到正在播放的视频",
         ["pl.removeFromList"] = "从列表移除",
         ["pl.repeatOff"] = "顺序",
         ["pl.repeatAll"] = "列表循环",
@@ -75,7 +83,15 @@ public static class I18n
         ["about.checkUpdate"] = "检查更新",
         ["about.checking"] = "检查中…",
         ["about.upToDate"] = "已是最新",
-        ["about.newVersion"] = "下载 v{v} ↗",
+        ["about.newVersion"] = "下载并更新 v{v}",
+        ["about.newVersionWeb"] = "下载 v{v} ↗",
+        ["about.updateHint"] = "约 {mb} MB · 自动覆盖并重启",
+        ["about.installing"] = "校验通过，正在安装并重启…",
+        ["about.downloadFailed"] = "下载中断，请检查网络",
+        ["about.verifyFailed"] = "文件校验失败，请重试",
+        ["about.retry"] = "重试下载",
+        ["about.cancel"] = "取消",
+        ["about.openGithub"] = "前往 GitHub ↗",
         ["about.checkFailed"] = "检查失败，重试",
 
         ["sc.secPlay"] = "播放与进度",
@@ -99,7 +115,8 @@ public static class I18n
         ["sc.esc"] = "收起 / 退全屏",
 
         ["sc.secList"] = "播放列表",
-        ["sc.toggleDur"] = "显隐列表时长",
+        ["sc.toggleSidebar"] = "展开 / 收起侧栏",
+        ["sc.parentDir"] = "返回上一级目录",
         ["sc.delList"] = "从列表移除",
         ["sc.trashFile"] = "移入回收站",
 
@@ -124,8 +141,6 @@ public static class I18n
         ["toast.speed"] = "倍速 {v}×",
         ["toast.alwaysOnTopOn"] = "窗口置顶：开",
         ["toast.alwaysOnTopOff"] = "窗口置顶：关",
-        ["toast.durOn"] = "已显示列表时长",
-        ["toast.durOff"] = "已隐藏列表时长",
         ["toast.mpvMissing"] = "未找到 libmpv-2.dll"
     };
 
@@ -139,7 +154,8 @@ public static class I18n
         ["win.close"] = "Close",
 
         ["empty.openFile"] = "Open File",
-        ["empty.hint"] = "Drop media here or press Ctrl+O",
+        ["empty.lastDirPrefix"] = "Last · ",
+        ["empty.hint"] = "Drop a video here",
 
         ["osc.play"] = "Play",
         ["osc.pause"] = "Pause",
@@ -169,9 +185,16 @@ public static class I18n
         ["panel.reset"] = "Reset",
 
         ["pl.empty"] = "Playlist is empty",
+        ["pl.emptyFolder"] = "No videos in this folder",
         ["pl.addTooltip"] = "Add videos",
         ["pl.clearTooltip"] = "Clear playlist",
-        ["pl.showDur"] = "Toggle durations (F4)",
+        ["pl.sortTooltip"] = "Sort",
+        ["pl.sortName"] = "Name",
+        ["pl.sortTime"] = "Date",
+        ["pl.sortDuration"] = "Length",
+        ["pl.thisPc"] = "This PC",
+        ["pl.localDisk"] = "Local Disk",
+        ["pl.backToPlaying"] = "Jump to currently playing video",
         ["pl.removeFromList"] = "Remove from list",
         ["pl.repeatOff"] = "Order",
         ["pl.repeatAll"] = "Loop All",
@@ -200,7 +223,15 @@ public static class I18n
         ["about.checkUpdate"] = "Check for Updates",
         ["about.checking"] = "Checking…",
         ["about.upToDate"] = "Up to Date",
-        ["about.newVersion"] = "Download v{v} ↗",
+        ["about.newVersion"] = "Update to v{v}",
+        ["about.newVersionWeb"] = "Download v{v} ↗",
+        ["about.updateHint"] = "~{mb} MB · Updates and relaunches",
+        ["about.installing"] = "Verified, installing and relaunching…",
+        ["about.downloadFailed"] = "Download interrupted",
+        ["about.verifyFailed"] = "Checksum verification failed",
+        ["about.retry"] = "Retry",
+        ["about.cancel"] = "Cancel",
+        ["about.openGithub"] = "GitHub ↗",
         ["about.checkFailed"] = "Check Failed, Retry",
 
         ["sc.secPlay"] = "Playback & Seeking",
@@ -224,7 +255,8 @@ public static class I18n
         ["sc.esc"] = "Close / Exit FS",
 
         ["sc.secList"] = "Playlist",
-        ["sc.toggleDur"] = "Toggle Durations",
+        ["sc.toggleSidebar"] = "Toggle Sidebar",
+        ["sc.parentDir"] = "Parent Folder",
         ["sc.delList"] = "Remove Item",
         ["sc.trashFile"] = "Move to Trash",
 
@@ -249,8 +281,6 @@ public static class I18n
         ["toast.speed"] = "Speed {v}×",
         ["toast.alwaysOnTopOn"] = "Always on Top: On",
         ["toast.alwaysOnTopOff"] = "Always on Top: Off",
-        ["toast.durOn"] = "Playlist durations shown",
-        ["toast.durOff"] = "Playlist durations hidden",
         ["toast.mpvMissing"] = "libmpv-2.dll not found"
     };
 

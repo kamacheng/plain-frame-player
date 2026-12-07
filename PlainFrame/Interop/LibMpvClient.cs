@@ -101,6 +101,8 @@ public sealed class LibMpvClient : IDisposable
     private IntPtr _ctx;
     private Thread? _eventThread;
     private volatile bool _running;
+    private int _lastCompW = -1;
+    private int _lastCompH = -1;
 
     public bool IsInitialized => _ctx != IntPtr.Zero;
 
@@ -129,8 +131,9 @@ public sealed class LibMpvClient : IDisposable
     public event Action<double>? FpsChanged;
     public event Action<long>? FrameCountChanged;
     public event Action<long>? FrameNumberChanged;
+    public event Action<IntPtr>? SwapChainChanged;
 
-    public void InitializeMain(IntPtr videoHwnd, string hwdec = "auto", int volume = 100, bool mute = false)
+    public void InitializeMainComposition(int initWidth, int initHeight, string hwdec = "auto", int volume = 100, bool mute = false)
     {
         lock (_lock)
         {
@@ -138,8 +141,6 @@ public sealed class LibMpvClient : IDisposable
             _ctx = mpv_create();
             if (_ctx == IntPtr.Zero) throw new InvalidOperationException("mpv_create failed");
 
-            long wid = videoHwnd.ToInt64();
-            mpv_set_option(_ctx, "wid", MPV_FORMAT_INT64, ref wid);
             SetOpt("config", "no");
             SetOpt("idle", "yes");
             SetOpt("keep-open", "yes");
@@ -148,6 +149,13 @@ public sealed class LibMpvClient : IDisposable
             SetOpt("osd-level", "0");
             SetOpt("vo", "gpu-next");
             SetOpt("gpu-context", "d3d11");
+            int cw = Math.Max(64, initWidth);
+            int ch = Math.Max(64, initHeight);
+            _lastCompW = cw;
+            _lastCompH = ch;
+            SetOpt("d3d11-output-mode", "composition");
+            SetOpt("d3d11-composition-size", $"{cw}x{ch}");
+            SetOpt("force-window", "yes");
             SetOpt("hwdec", hwdec);
             SetOpt("force-seekable", "yes");
             SetOpt("demuxer-lavf-buffersize", "131072");
@@ -191,9 +199,25 @@ public sealed class LibMpvClient : IDisposable
             mpv_observe_property(_ctx, 20, "container-fps", MPV_FORMAT_DOUBLE);
             mpv_observe_property(_ctx, 21, "estimated-frame-count", MPV_FORMAT_INT64);
             mpv_observe_property(_ctx, 22, "estimated-frame-number", MPV_FORMAT_INT64);
+            mpv_observe_property(_ctx, 23, "display-swapchain", MPV_FORMAT_INT64);
 
             StartEventLoop("libmpv-main");
+
+            if (GetPropertyLong("display-swapchain") is long initialSc && initialSc != 0)
+            {
+                SwapChainChanged?.Invoke(new IntPtr(initialSc));
+            }
         }
+    }
+
+    public void SetCompositionSize(int width, int height)
+    {
+        int w = Math.Max(64, width);
+        int h = Math.Max(64, height);
+        if (w == _lastCompW && h == _lastCompH) return;
+        _lastCompW = w;
+        _lastCompH = h;
+        CommandAsync("set", "d3d11-composition-size", $"{w}x{h}");
     }
 
     public void InitializeThumbnail(IntPtr thumbHwnd, double bottomMarginRatio)
@@ -557,6 +581,12 @@ public sealed class LibMpvClient : IDisposable
             case 22 when prop.Format == MPV_FORMAT_INT64:
                 FrameNumberChanged?.Invoke(Marshal.ReadInt64(prop.Data));
                 break;
+            case 23 when prop.Format == MPV_FORMAT_INT64:
+                {
+                    long ptr = Marshal.ReadInt64(prop.Data);
+                    if (ptr != 0) SwapChainChanged?.Invoke(new IntPtr(ptr));
+                    break;
+                }
         }
     }
 

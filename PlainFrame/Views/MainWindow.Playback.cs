@@ -30,9 +30,6 @@ public sealed partial class MainWindow
         "srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "lrc"
     };
 
-    private static readonly Comparison<string> NaturalPathCompare = (a, b) =>
-        Win32Native.StrCmpLogicalW(Path.GetFileName(a), Path.GetFileName(b));
-
     // Seek / scrub / frame-step / boost runtime state
     private bool _pointerScrubbing;
     private bool _didDragSeek;
@@ -67,7 +64,15 @@ public sealed partial class MainWindow
     {
         try
         {
-            _mpv.InitializeMain(_videoHost.Hwnd, _store.Settings.Hwdec, _volume, _mute);
+            int initW = Math.Max(380, _store.Window.Width);
+            int initH = Math.Max(360, _store.Window.Height);
+            if (Win32Native.GetClientRect(_mainHwnd, out var cr) && cr.Right - cr.Left > 64 && cr.Bottom - cr.Top > 64)
+            {
+                initW = cr.Right - cr.Left;
+                initH = cr.Bottom - cr.Top;
+            }
+            _videoHost.CompositionSizeRequested = RequestMatchedCompositionSize;
+            _mpv.InitializeMainComposition(initW, initH, _store.Settings.Hwdec, _volume, _mute);
             if (_startupFiles.Length > 0)
             {
                 DispatcherQueue.TryEnqueue(() => OpenPaths(_startupFiles, append: false));
@@ -81,6 +86,8 @@ public sealed partial class MainWindow
 
     private void WireMpvEvents()
     {
+        _mpv.SwapChainChanged += ptr => DispatcherQueue.TryEnqueue(() => _videoHost.SetSwapChain(ptr));
+
         _mpv.PlaybackRestart += () => DispatcherQueue.TryEnqueue(() =>
         {
             if (!_seekInFlight && _queuedSeek is null)
@@ -149,6 +156,11 @@ public sealed partial class MainWindow
             if (_playlistIndex >= 0 && _playlistIndex < _playlist.Count && _playlist[_playlistIndex].Duration <= 0)
             {
                 _playlist[_playlistIndex].Duration = dur;
+                if (_sortMode == PlaylistSortMode.Duration)
+                {
+                    SortPlaylistItems(_playlist, keepCurrentPath: _currentPath);
+                    ResetShuffleBag();
+                }
                 if (_rightOpen && _rightTab == RightPanelTab.Playlist && _showPlaylistDurations)
                     RebuildPlaylistUi();
             }
@@ -206,10 +218,10 @@ public sealed partial class MainWindow
             if (_frameOsdActive && !_stepInFlight) ShowFrameOsd();
         });
 
-        _mpv.VideoWidthChanged += w => DispatcherQueue.TryEnqueue(() => { _srcW = w; FitWindowToVideo(); });
-        _mpv.VideoHeightChanged += h => DispatcherQueue.TryEnqueue(() => { _srcH = h; FitWindowToVideo(); });
-        _mpv.VideoAspectChanged += ar => DispatcherQueue.TryEnqueue(() => { _srcAspect = ar; FitWindowToVideo(); });
-        _mpv.VideoOutAspectChanged += ar => DispatcherQueue.TryEnqueue(() => { _srcOutAspect = ar; FitWindowToVideo(); });
+        _mpv.VideoWidthChanged += w => DispatcherQueue.TryEnqueue(() => { _srcW = w; OnVideoGeometryChanged(); });
+        _mpv.VideoHeightChanged += h => DispatcherQueue.TryEnqueue(() => { _srcH = h; OnVideoGeometryChanged(); });
+        _mpv.VideoAspectChanged += ar => DispatcherQueue.TryEnqueue(() => { _srcAspect = ar; OnVideoGeometryChanged(); });
+        _mpv.VideoOutAspectChanged += ar => DispatcherQueue.TryEnqueue(() => { _srcOutAspect = ar; OnVideoGeometryChanged(); });
 
         _mpv.EofReachedChanged += eof => DispatcherQueue.TryEnqueue(() =>
         {
@@ -246,16 +258,64 @@ public sealed partial class MainWindow
     // Zero-Black-Bar Auto-Fit Window Geometry
     // =========================================================================
 
-    private void FitWindowToVideo()
+    private void OnVideoGeometryChanged()
     {
-        if (_isFullscreen || _isMaximized || Win32Native.IsIconic(_mainHwnd)) return;
-        if (!_hasMedia || string.IsNullOrEmpty(_currentPath)) return;
+        FitWindowToVideo();
+        if (!_hideSidebarForResize && _hasMedia)
+        {
+            var sz = _videoHost.LastSyncedSize;
+            if (sz.W > 0 && sz.H > 0) RequestMatchedCompositionSize(sz.W, sz.H);
+        }
+    }
 
+    private void RequestMatchedCompositionSize(int w, int h)
+    {
+        if (w < 1 || h < 1) return;
+        double ar = GetCurrentVideoAspectRatio();
+        if (ar > 0)
+        {
+            int fitW = w;
+            int fitH = (int)Math.Round(w / ar);
+            if (fitH > h)
+            {
+                fitH = h;
+                fitW = (int)Math.Round(h * ar);
+            }
+            _mpv.SetCompositionSize(fitW, fitH);
+        }
+        else
+        {
+            _mpv.SetCompositionSize(w, h);
+        }
+    }
+
+    private double GetCurrentVideoAspectRatio()
+    {
         double ar = _srcOutAspect > 0 ? _srcOutAspect
             : _srcAspect > 0 ? _srcAspect
             : _srcW > 0 && _srcH > 0 ? (double)_srcW / _srcH : 0;
+        return double.IsFinite(ar) && ar >= 0.35 && ar <= 4.2 ? ar : 0;
+    }
 
-        if (!double.IsFinite(ar) || ar < 0.35 || ar > 4.2) return;
+    private static void GetWindowFrameDelta(IntPtr hWnd, out int ncW, out int ncH)
+    {
+        ncW = 0;
+        ncH = 0;
+        if (Win32Native.GetWindowRect(hWnd, out var wr) && Win32Native.GetClientRect(hWnd, out var cr))
+        {
+            ncW = Math.Max(0, (wr.Right - wr.Left) - (cr.Right - cr.Left));
+            ncH = Math.Max(0, (wr.Bottom - wr.Top) - (cr.Bottom - cr.Top));
+        }
+    }
+
+    private void FitWindowToVideo()
+    {
+        if (_rightOpen) return;
+        if (_isFullscreen || _isMaximized || Win32Native.IsIconic(_mainHwnd)) return;
+        if (!_hasMedia || string.IsNullOrEmpty(_currentPath)) return;
+
+        double ar = GetCurrentVideoAspectRatio();
+        if (ar <= 0) return;
         if (string.Equals(_currentPath, _lastFittedPath, StringComparison.OrdinalIgnoreCase) &&
             Math.Abs(ar - _lastFittedAspect) < 0.02)
             return;
@@ -266,46 +326,51 @@ public sealed partial class MainWindow
         Win32Native.GetMonitorRects(_mainHwnd, out _, out var work);
         uint dpi = Win32Native.GetDpiForWindow(_mainHwnd);
         double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        GetWindowFrameDelta(_mainHwnd, out int ncW, out int ncH);
 
-        int minW = (int)Math.Round(WinMinW * scale);
-        int minH = (int)Math.Round(WinMinH * scale);
-        int maxW = Math.Max(minW, (work.Right - work.Left) - (int)Math.Round(48 * scale));
-        int maxH = Math.Max(minH, (work.Bottom - work.Top) - (int)Math.Round(48 * scale));
+        int minClientW = Math.Max(1, (int)Math.Round(WinMinW * scale) - ncW);
+        int minClientH = Math.Max(1, (int)Math.Round(WinMinH * scale) - ncH);
+        int maxClientW = Math.Max(minClientW, (work.Right - work.Left) - (int)Math.Round(48 * scale) - ncW);
+        int maxClientH = Math.Max(minClientH, (work.Bottom - work.Top) - (int)Math.Round(48 * scale) - ncH);
 
         var curPos = AppWindow.Position;
         var curSz = AppWindow.Size;
+        int curClientH = Math.Max(minClientH, curSz.Height - ncH);
 
-        int targetH = Math.Clamp(curSz.Height, minH, maxH);
-        int targetW = (int)Math.Round(targetH * ar);
+        int targetClientH = Math.Clamp(curClientH, minClientH, maxClientH);
+        int targetClientW = (int)Math.Round(targetClientH * ar);
 
-        if (targetW > maxW)
+        if (targetClientW > maxClientW)
         {
-            targetW = maxW;
-            targetH = (int)Math.Round(targetW / ar);
+            targetClientW = maxClientW;
+            targetClientH = (int)Math.Round(targetClientW / ar);
         }
-        if (targetW < minW)
+        if (targetClientW < minClientW)
         {
-            targetW = minW;
-            targetH = (int)Math.Round(targetW / ar);
-            if (targetH > maxH)
+            targetClientW = minClientW;
+            targetClientH = (int)Math.Round(targetClientW / ar);
+            if (targetClientH > maxClientH)
             {
-                targetH = maxH;
-                targetW = (int)Math.Round(targetH * ar);
+                targetClientH = maxClientH;
+                targetClientW = (int)Math.Round(targetClientH * ar);
             }
         }
-        if (targetH < minH)
+        if (targetClientH < minClientH)
         {
-            targetH = minH;
-            targetW = (int)Math.Round(targetH * ar);
-            if (targetW > maxW)
+            targetClientH = minClientH;
+            targetClientW = (int)Math.Round(targetClientH * ar);
+            if (targetClientW > maxClientW)
             {
-                targetW = maxW;
-                targetH = (int)Math.Round(targetW / ar);
+                targetClientW = maxClientW;
+                targetClientH = (int)Math.Round(targetClientW / ar);
             }
         }
 
-        targetW = Math.Clamp(targetW, minW, maxW);
-        targetH = Math.Clamp(targetH, minH, maxH);
+        targetClientW = Math.Clamp(targetClientW, minClientW, maxClientW);
+        targetClientH = Math.Clamp(targetClientH, minClientH, maxClientH);
+
+        int targetW = targetClientW + ncW;
+        int targetH = targetClientH + ncH;
 
         double cx = curPos.X + curSz.Width * 0.5;
         double cy = curPos.Y + curSz.Height * 0.5;
@@ -318,24 +383,122 @@ public sealed partial class MainWindow
     }
 
     // =========================================================================
-    // File Opening & Playlist Engine
+    // File Opening, Directory Browser & Playlist Engine
     // =========================================================================
+
+    private const string ThisPcSentinel = "::THIS_PC::";
+
+    private static readonly HashSet<string> IgnoredBrowseDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Windows", "Program Files", "Program Files (x86)", "ProgramData", "Recovery",
+        "PerfLogs", "$Recycle.Bin", "System Volume Information", "MSOCache",
+        "node_modules", ".git", ".hg", ".svn", ".vs", "bin", "obj", "AppData"
+    };
 
     private static bool IsVideoFile(string path) => VideoExts.Contains(Path.GetExtension(path).TrimStart('.'));
     private static bool IsSubFile(string path) => SubExts.Contains(Path.GetExtension(path).TrimStart('.'));
 
-    private static List<string> CollectMedia(string[] inputPaths)
+    private static string? NormalizeDir(string? dir)
     {
-        var results = new List<string>();
+        if (string.IsNullOrWhiteSpace(dir)) return null;
+        if (dir == ThisPcSentinel) return ThisPcSentinel;
+        try
+        {
+            string full = Path.GetFullPath(dir);
+            string? root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) && string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+                return full;
+            return full.TrimEnd('\\', '/');
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private bool IsBrowsingPlayingDir() =>
+        _browseDir is not null &&
+        _playingDir is not null &&
+        string.Equals(_browseDir, _playingDir, StringComparison.OrdinalIgnoreCase);
+
+    private bool IsViewingActivePlaylist() =>
+        _browseDir is null || IsBrowsingPlayingDir();
+
+    private static string? GetParentBrowseTarget(string? currentDir)
+    {
+        if (string.IsNullOrEmpty(currentDir) || currentDir == ThisPcSentinel) return null;
+        try
+        {
+            var parent = Directory.GetParent(currentDir);
+            return parent is not null ? NormalizeDir(parent.FullName) : ThisPcSentinel;
+        }
+        catch
+        {
+            return ThisPcSentinel;
+        }
+    }
+
+    private static PlaylistItem CreatePlaylistItem(string filePath)
+    {
+        string full = Path.GetFullPath(filePath);
+        long ticks = 0;
+        double dur = 0;
+        try
+        {
+            var fi = new FileInfo(full);
+            if (fi.Exists)
+            {
+                ticks = fi.LastWriteTimeUtc.Ticks;
+                dur = DurationProber.TryGetCached(full, fi.Length, ticks);
+            }
+        }
+        catch { }
+
+        return new PlaylistItem
+        {
+            Path = full,
+            Name = Path.GetFileName(full),
+            ModifiedTicks = ticks,
+            Duration = dur
+        };
+    }
+
+    private static List<PlaylistItem> ScanDirectoryVideos(string dir)
+    {
+        var items = new List<PlaylistItem>();
+        try
+        {
+            var di = new DirectoryInfo(dir);
+            if (!di.Exists) return items;
+            foreach (var fi in di.EnumerateFiles())
+            {
+                if (!IsVideoFile(fi.Name)) continue;
+                long ticks = fi.LastWriteTimeUtc.Ticks;
+                double dur = DurationProber.TryGetCached(fi.FullName, fi.Length, ticks);
+                items.Add(new PlaylistItem
+                {
+                    Path = fi.FullName,
+                    Name = fi.Name,
+                    ModifiedTicks = ticks,
+                    Duration = dur
+                });
+                if (items.Count >= MaxFolderScan) break;
+            }
+        }
+        catch { }
+        return items;
+    }
+
+    private static List<PlaylistItem> CollectMediaItems(string[] inputPaths)
+    {
+        var results = new List<PlaylistItem>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void TryAdd(string p)
+        void TryAddItem(PlaylistItem item)
         {
             if (results.Count >= MaxFolderScan) return;
-            string full = Path.GetFullPath(p);
-            if (seen.Contains(full) || !IsVideoFile(full)) return;
-            seen.Add(full);
-            results.Add(full);
+            if (!IsVideoFile(item.Path) || !seen.Add(item.Path)) return;
+            results.Add(item);
         }
 
         foreach (string raw in inputPaths)
@@ -345,13 +508,11 @@ public sealed partial class MainWindow
             {
                 if (Directory.Exists(raw))
                 {
-                    var dirFiles = Directory.EnumerateFiles(raw).Where(IsVideoFile).ToList();
-                    dirFiles.Sort(NaturalPathCompare);
-                    foreach (string f in dirFiles) TryAdd(f);
+                    foreach (var it in ScanDirectoryVideos(raw)) TryAddItem(it);
                 }
-                else if (File.Exists(raw))
+                else if (File.Exists(raw) && IsVideoFile(raw))
                 {
-                    TryAdd(raw);
+                    TryAddItem(CreatePlaylistItem(raw));
                 }
             }
             catch { }
@@ -359,27 +520,57 @@ public sealed partial class MainWindow
         return results;
     }
 
-    private static List<string> ScanSiblingVideos(string filePath)
+    private static List<PlaylistItem> ScanSiblingVideoItems(string filePath)
     {
         string resolved = Path.GetFullPath(filePath);
         string? dir = Path.GetDirectoryName(resolved);
-        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return [resolved];
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return [CreatePlaylistItem(resolved)];
 
-        try
+        var items = ScanDirectoryVideos(dir);
+        if (!items.Any(f => string.Equals(f.Path, resolved, StringComparison.OrdinalIgnoreCase)))
         {
-            var files = Directory.EnumerateFiles(dir).Where(IsVideoFile).ToList();
-            files.Sort(NaturalPathCompare);
-            if (files.Count > MaxFolderScan) files = files.Take(MaxFolderScan).ToList();
-            if (!files.Any(f => string.Equals(f, resolved, StringComparison.OrdinalIgnoreCase)))
-            {
-                files.Add(resolved);
-                files.Sort(NaturalPathCompare);
-            }
-            return files;
+            items.Add(CreatePlaylistItem(resolved));
         }
-        catch
+        return items;
+    }
+
+    private int ComparePlaylistItems(PlaylistItem a, PlaylistItem b)
+    {
+        int cmp;
+        switch (_sortMode)
         {
-            return [resolved];
+            case PlaylistSortMode.Modified:
+                cmp = a.ModifiedTicks.CompareTo(b.ModifiedTicks);
+                cmp = _sortAsc ? cmp : -cmp;
+                break;
+
+            case PlaylistSortMode.Duration:
+                bool aHas = a.Duration > 0;
+                bool bHas = b.Duration > 0;
+                if (aHas != bHas) return aHas ? -1 : 1; // Unknown durations always stay at the bottom
+                cmp = a.Duration.CompareTo(b.Duration);
+                cmp = _sortAsc ? cmp : -cmp;
+                break;
+
+            default:
+                cmp = Win32Native.StrCmpLogicalW(a.Name, b.Name);
+                cmp = _sortAsc ? cmp : -cmp;
+                return cmp;
+        }
+        return cmp != 0 ? cmp : Win32Native.StrCmpLogicalW(a.Name, b.Name);
+    }
+
+    private void SortPlaylistItems(List<PlaylistItem> list, string? keepCurrentPath = null)
+    {
+        list.Sort(ComparePlaylistItems);
+        if (!string.IsNullOrEmpty(keepCurrentPath) && ReferenceEquals(list, _playlist))
+        {
+            int newIdx = _playlist.FindIndex(p => string.Equals(p.Path, keepCurrentPath, StringComparison.OrdinalIgnoreCase));
+            if (newIdx >= 0)
+            {
+                _playlistIndex = newIdx;
+                _focusedPlaylistIndex = newIdx;
+            }
         }
     }
 
@@ -395,54 +586,293 @@ public sealed partial class MainWindow
         }
 
         string? singleTarget = null;
-        if (!append && inputPaths.Length == 1 && File.Exists(inputPaths[0]) && IsVideoFile(inputPaths[0]))
+        string? singleFolder = null;
+        if (!append && inputPaths.Length == 1)
         {
-            singleTarget = Path.GetFullPath(inputPaths[0]);
+            if (File.Exists(inputPaths[0]) && IsVideoFile(inputPaths[0]))
+                singleTarget = Path.GetFullPath(inputPaths[0]);
+            else if (Directory.Exists(inputPaths[0]))
+                singleFolder = NormalizeDir(inputPaths[0]);
         }
 
         if (!append)
         {
-            var files = singleTarget is not null ? ScanSiblingVideos(singleTarget) : CollectMedia(inputPaths);
-            if (singleTarget is null) files.Sort(NaturalPathCompare);
-            if (files.Count == 0) return;
+            var items = singleTarget is not null ? ScanSiblingVideoItems(singleTarget) : CollectMediaItems(inputPaths);
+            if (items.Count == 0) return;
+
+            SortPlaylistItems(items);
 
             _playlist.Clear();
-            foreach (string f in files)
+            _playlist.AddRange(items);
+
+            // Determine directory browse context
+            string? resolvedDir = singleTarget is not null
+                ? NormalizeDir(Path.GetDirectoryName(singleTarget))
+                : singleFolder;
+            if (resolvedDir is null && items.Count > 0)
             {
-                _playlist.Add(new PlaylistItem { Path = f, Name = Path.GetFileName(f) });
+                string? firstDir = NormalizeDir(Path.GetDirectoryName(items[0].Path));
+                if (firstDir is not null &&
+                    items.All(it => string.Equals(NormalizeDir(Path.GetDirectoryName(it.Path)), firstDir, StringComparison.OrdinalIgnoreCase)))
+                {
+                    resolvedDir = firstDir;
+                }
             }
 
+            _playingDir = resolvedDir;
+            _browseDir = resolvedDir;
+            _browseVideos.Clear();
+            _browseFolders.Clear();
+
             int targetIdx = singleTarget is not null
-                ? Math.Max(0, files.FindIndex(f => string.Equals(f, singleTarget, StringComparison.OrdinalIgnoreCase)))
+                ? Math.Max(0, _playlist.FindIndex(f => string.Equals(f.Path, singleTarget, StringComparison.OrdinalIgnoreCase)))
                 : 0;
             _focusedPlaylistIndex = targetIdx;
             ResetShuffleBag();
             LoadPlaylistItem(targetIdx);
-            if (_showPlaylistDurations) PopulatePlaylistDurationsAsync();
+
+            if (_browseDir is not null) StartBrowseFolderScanAsync(_browseDir);
+            if (_showPlaylistDurations) PopulateDisplayedDurationsAsync();
         }
         else
         {
-            var incoming = CollectMedia(inputPaths);
-            incoming.Sort(NaturalPathCompare);
+            var incoming = CollectMediaItems(inputPaths);
             if (incoming.Count == 0) return;
 
             var existing = new HashSet<string>(_playlist.Select(p => p.Path), StringComparer.OrdinalIgnoreCase);
             bool wasEmpty = !_hasMedia || _playlist.Count == 0;
             int added = 0;
-            foreach (string f in incoming)
+            foreach (var it in incoming)
             {
-                if (existing.Add(f))
+                if (existing.Add(it.Path))
                 {
-                    _playlist.Add(new PlaylistItem { Path = f, Name = Path.GetFileName(f) });
+                    _playlist.Add(it);
                     added++;
                 }
             }
             if (added == 0) return;
+
+            // Check if all items still belong to the same directory
+            string? commonDir = NormalizeDir(Path.GetDirectoryName(_playlist[0].Path));
+            bool singleDir = commonDir is not null &&
+                _playlist.All(it => string.Equals(NormalizeDir(Path.GetDirectoryName(it.Path)), commonDir, StringComparison.OrdinalIgnoreCase));
+            if (!singleDir)
+            {
+                bool wasViewingPlaying = IsViewingActivePlaylist();
+                _playingDir = null;
+                if (wasViewingPlaying)
+                {
+                    _browseDir = null;
+                    _browseFolders.Clear();
+                    _browseVideos.Clear();
+                }
+            }
+            else if (_playingDir is null)
+            {
+                _playingDir = commonDir;
+                _browseDir = commonDir;
+                StartBrowseFolderScanAsync(commonDir!);
+            }
+
+            SortPlaylistItems(_playlist, keepCurrentPath: _hasMedia ? _currentPath : null);
             ResetShuffleBag();
             if (wasEmpty) LoadPlaylistItem(0);
             else RebuildPlaylistUi();
-            if (_showPlaylistDurations) PopulatePlaylistDurationsAsync();
+            if (_showPlaylistDurations) PopulateDisplayedDurationsAsync();
         }
+    }
+
+    private void NavigateBrowseDir(string targetDir, bool scrollToActive = false)
+    {
+        CloseSortPopover();
+        string? normalized = NormalizeDir(targetDir);
+        if (normalized is null) return;
+
+        _browseDir = normalized;
+        _browseFolders.Clear();
+        _browseVideos.Clear();
+
+        if (!scrollToActive)
+        {
+            PlaylistScroll.ChangeView(null, 0, null, disableAnimation: true);
+        }
+
+        if (_browseDir == ThisPcSentinel)
+        {
+            _browseScanId++; // cancel any pending subfolder scan
+            try
+            {
+                foreach (var drv in DriveInfo.GetDrives())
+                {
+                    if (!drv.IsReady) continue;
+                    string root = drv.RootDirectory.FullName;
+                    string letter = root.TrimEnd('\\');
+                    string vol = "";
+                    try { vol = drv.VolumeLabel ?? ""; } catch { }
+                    string label = string.IsNullOrWhiteSpace(vol)
+                        ? $"{T("pl.localDisk")} ({letter})"
+                        : $"{vol} ({letter})";
+                    _browseFolders.Add(new BrowseFolderItem
+                    {
+                        Path = root,
+                        Name = label,
+                        IsDrive = true
+                    });
+                }
+            }
+            catch { }
+
+            RebuildPlaylistUi();
+            return;
+        }
+
+        if (!IsBrowsingPlayingDir())
+        {
+            var scanned = ScanDirectoryVideos(_browseDir);
+            SortPlaylistItems(scanned);
+            _browseVideos.AddRange(scanned);
+        }
+
+        RebuildPlaylistUi();
+        if (scrollToActive && IsBrowsingPlayingDir())
+        {
+            ScrollActivePlaylistIntoView();
+        }
+
+        StartBrowseFolderScanAsync(_browseDir);
+        if (_showPlaylistDurations) PopulateDisplayedDurationsAsync();
+    }
+
+    private void JumpBackToPlayingDir()
+    {
+        if (!_hasMedia) return;
+        string? target = _playingDir ?? NormalizeDir(Path.GetDirectoryName(_currentPath));
+        if (target is null) return;
+        _playingDir = target;
+        NavigateBrowseDir(target, scrollToActive: true);
+    }
+
+    private void PlayBrowsedVideo(int browseIdx)
+    {
+        if (browseIdx < 0 || browseIdx >= _browseVideos.Count || _browseDir is null) return;
+        string clickedPath = _browseVideos[browseIdx].Path;
+
+        _playlist.Clear();
+        _playlist.AddRange(_browseVideos);
+        _browseVideos.Clear();
+        _playingDir = _browseDir;
+
+        int targetIdx = Math.Max(0, _playlist.FindIndex(p => string.Equals(p.Path, clickedPath, StringComparison.OrdinalIgnoreCase)));
+        _focusedPlaylistIndex = targetIdx;
+        ResetShuffleBag();
+        LoadPlaylistItem(targetIdx);
+        if (_showPlaylistDurations) PopulateDisplayedDurationsAsync();
+    }
+
+    private void StartBrowseFolderScanAsync(string dir)
+    {
+        if (string.IsNullOrEmpty(dir) || dir == ThisPcSentinel) return;
+        int scanId = ++_browseScanId;
+
+        _ = Task.Run(() =>
+        {
+            var found = new List<BrowseFolderItem>();
+            try
+            {
+                var rootDi = new DirectoryInfo(dir);
+                if (!rootDi.Exists) return;
+
+                var candidates = new List<DirectoryInfo>();
+                foreach (var child in rootDi.EnumerateDirectories())
+                {
+                    if (scanId != _browseScanId) return;
+                    if (ShouldSkipBrowseDirectory(child)) continue;
+                    candidates.Add(child);
+                }
+                candidates.Sort((a, b) => Win32Native.StrCmpLogicalW(a.Name, b.Name));
+
+                foreach (var child in candidates)
+                {
+                    if (scanId != _browseScanId) return;
+                    if (DirectoryContainsVideoFast(child.FullName, scanId, maxDepth: 3, budgetMs: 45))
+                    {
+                        found.Add(new BrowseFolderItem
+                        {
+                            Path = NormalizeDir(child.FullName) ?? child.FullName,
+                            Name = child.Name,
+                            IsDrive = false
+                        });
+                    }
+                }
+            }
+            catch { }
+
+            if (scanId != _browseScanId) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (scanId != _browseScanId) return;
+                if (!string.Equals(_browseDir, dir, StringComparison.OrdinalIgnoreCase)) return;
+                _browseFolders.Clear();
+                _browseFolders.AddRange(found);
+                if (_rightOpen && _rightTab == RightPanelTab.Playlist)
+                {
+                    RebuildPlaylistUi();
+                }
+            });
+        });
+    }
+
+    private static bool ShouldSkipBrowseDirectory(DirectoryInfo di)
+    {
+        try
+        {
+            var attr = di.Attributes;
+            if ((attr & (System.IO.FileAttributes.Hidden | System.IO.FileAttributes.System | System.IO.FileAttributes.ReparsePoint)) != 0)
+                return true;
+            if (di.Name.StartsWith('.') || di.Name.StartsWith('$'))
+                return true;
+            return IgnoredBrowseDirs.Contains(di.Name);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private bool DirectoryContainsVideoFast(string rootPath, int scanId, int maxDepth, int budgetMs)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var queue = new Queue<(string path, int depth)>();
+        queue.Enqueue((rootPath, 1));
+        int visited = 0;
+
+        while (queue.Count > 0)
+        {
+            if (scanId != _browseScanId) return false;
+            if (sw.ElapsedMilliseconds > budgetMs || ++visited > 200) return false;
+
+            var (cur, depth) = queue.Dequeue();
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(cur))
+                {
+                    if (IsVideoFile(file)) return true;
+                }
+
+                if (depth < maxDepth)
+                {
+                    var di = new DirectoryInfo(cur);
+                    foreach (var sub in di.EnumerateDirectories())
+                    {
+                        if (ShouldSkipBrowseDirectory(sub)) continue;
+                        queue.Enqueue((sub.FullName, depth + 1));
+                        if (queue.Count > 240) break;
+                    }
+                }
+            }
+            catch { /* skip inaccessible folders */ }
+        }
+        return false;
     }
 
     private void LoadPlaylistItem(int index)
@@ -464,6 +894,14 @@ public sealed partial class MainWindow
         _currentPath = item.Path;
         _currentFilename = item.Name;
         _hasMedia = true;
+
+        string? playedDir = NormalizeDir(Path.GetDirectoryName(item.Path));
+        if (!string.IsNullOrEmpty(playedDir) &&
+            !string.Equals(_store.Window.LastOpenedDir, playedDir, StringComparison.OrdinalIgnoreCase))
+        {
+            _store.Window.LastOpenedDir = playedDir;
+            _store.Save();
+        }
         _isPaused = false;
         _eofReached = false;
         _timePos = 0;
@@ -481,6 +919,7 @@ public sealed partial class MainWindow
         _lastFittedPath = "";
         _lastFittedAspect = 0;
 
+        EmptyStatePanel.Opacity = 0;
         EmptyStatePanel.Visibility = Visibility.Collapsed;
         TitleText.Text = item.Name;
         _backdrop.SetHomeVisible(false);
@@ -529,6 +968,11 @@ public sealed partial class MainWindow
         _sid = null;
         _playlistIndex = -1;
         _focusedPlaylistIndex = -1;
+        _playingDir = null;
+        _browseDir = null;
+        _browseFolders.Clear();
+        _browseVideos.Clear();
+        _browseScanId++;
         _lastFittedPath = "";
         _lastFittedAspect = 0;
 
@@ -544,6 +988,8 @@ public sealed partial class MainWindow
         EmptyStatePanel.Visibility = Visibility.Visible;
         EmptyStatePanel.Opacity = Math.Clamp(1.0 - _animSettings.Current, 0.0, 1.0);
         EmptyStatePanel.IsHitTestVisible = !_settingsOpen;
+        UpdateHomeLastDirUi();
+        UpdateAdaptiveHomeCentering();
         UpdateTitleBarVisibility(immediate: true);
         RefreshFullscreenCursorPolicy();
         UpdateSleepPrevention();
@@ -635,47 +1081,113 @@ public sealed partial class MainWindow
         UpdateRepeatShuffleUi();
     }
 
-    private void TogglePlaylistDurations()
+    private void SetPlaylistSortMode(PlaylistSortMode mode)
     {
-        _showPlaylistDurations = !_showPlaylistDurations;
-        UpdateRepeatShuffleUi();
-        if (_showPlaylistDurations)
+        if (_sortMode == mode)
         {
-            PopulatePlaylistDurationsAsync();
-            ShowOsdText(T("toast.durOn"), 1000);
+            _sortAsc = !_sortAsc;
         }
         else
         {
-            if (_rightOpen && _rightTab == RightPanelTab.Playlist) RebuildPlaylistUi();
-            ShowOsdText(T("toast.durOff"), 1000);
+            _sortMode = mode;
+            _sortAsc = mode == PlaylistSortMode.Name;
+            if (mode == PlaylistSortMode.Duration)
+            {
+                _showPlaylistDurations = true;
+            }
+        }
+
+        if (_playlist.Count > 1)
+        {
+            SortPlaylistItems(_playlist, keepCurrentPath: _hasMedia ? _currentPath : null);
+            ResetShuffleBag();
+        }
+        if (_browseVideos.Count > 1)
+        {
+            SortPlaylistItems(_browseVideos);
+        }
+
+        UpdateRepeatShuffleUi();
+        UpdateSortPopoverUi();
+        if (_rightOpen && _rightTab == RightPanelTab.Playlist)
+        {
+            RebuildPlaylistUi();
+        }
+
+        if (_showPlaylistDurations)
+        {
+            PopulateDisplayedDurationsAsync();
         }
     }
 
-    private void PopulatePlaylistDurationsAsync()
+    private void PopulateDisplayedDurationsAsync()
     {
-        if (!_showPlaylistDurations || _playlist.Count == 0) return;
-        var snapshot = _playlist.Select((it, idx) => (idx, it.Path, it.Duration)).ToList();
+        if (!_showPlaylistDurations) return;
+        bool viewingActive = IsViewingActivePlaylist();
+        var list = viewingActive ? _playlist : _browseVideos;
+        if (list.Count == 0) return;
+
+        string? capturedBrowseDir = _browseDir;
+        int probeId = ++_durationProbeId;
+        var snapshot = list.Select(it => (it.Path, it.Duration)).ToList();
+
         _ = Task.Run(() =>
         {
-            var updates = new List<(int idx, double dur)>();
-            foreach (var (idx, path, existing) in snapshot)
+            var updates = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (path, existing) in snapshot)
             {
+                if (probeId != _durationProbeId) return;
                 if (existing > 0) continue;
                 double d = DurationProber.Probe(path);
-                if (d > 0) updates.Add((idx, d));
+                if (d > 0) updates[path] = d;
             }
-            if (updates.Count > 0)
+
+            if (updates.Count == 0 || probeId != _durationProbeId) return;
+            DispatcherQueue.TryEnqueue(() =>
             {
-                DispatcherQueue.TryEnqueue(() =>
+                if (probeId != _durationProbeId) return;
+
+                bool playlistUpdated = false;
+                foreach (var it in _playlist)
                 {
-                    foreach (var (idx, d) in updates)
+                    if (updates.TryGetValue(it.Path, out double d) && it.Duration <= 0)
                     {
-                        if (idx >= 0 && idx < _playlist.Count) _playlist[idx].Duration = d;
+                        it.Duration = d;
+                        playlistUpdated = true;
                     }
-                    if (_rightOpen && _rightTab == RightPanelTab.Playlist && _showPlaylistDurations)
-                        RebuildPlaylistUi();
-                });
-            }
+                }
+
+                bool browseUpdated = false;
+                if (string.Equals(_browseDir, capturedBrowseDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var it in _browseVideos)
+                    {
+                        if (updates.TryGetValue(it.Path, out double d) && it.Duration <= 0)
+                        {
+                            it.Duration = d;
+                            browseUpdated = true;
+                        }
+                    }
+                }
+
+                if (_sortMode == PlaylistSortMode.Duration)
+                {
+                    if (playlistUpdated)
+                    {
+                        SortPlaylistItems(_playlist, keepCurrentPath: _hasMedia ? _currentPath : null);
+                        ResetShuffleBag();
+                    }
+                    if (browseUpdated)
+                    {
+                        SortPlaylistItems(_browseVideos);
+                    }
+                }
+
+                if ((playlistUpdated || browseUpdated) && _rightOpen && _rightTab == RightPanelTab.Playlist && _showPlaylistDurations)
+                {
+                    RebuildPlaylistUi();
+                }
+            });
         });
     }
 

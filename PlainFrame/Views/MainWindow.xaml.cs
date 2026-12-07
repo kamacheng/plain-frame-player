@@ -28,9 +28,9 @@ namespace PlainFrame.Views;
 public sealed partial class MainWindow : Window
 {
     private const nuint SubclassId = 1;
-    private const int WinMinW = 680;
+    private const int WinMinW = 380;
     private const int WinMinH = 360;
-    private const double RightPanelMinW = 248;
+    private const double RightPanelMinW = 220;
     private const double RightPanelMaxW = 480;
     private const double SettingsMinW = 440;
     private const double SettingsMinH = 340;
@@ -46,6 +46,13 @@ public sealed partial class MainWindow : Window
     private static readonly SolidColorBrush BrushRowActiveBg = new(Color.FromArgb(36, 255, 255, 255));
     private static readonly SolidColorBrush BrushRowActiveBorder = new(Color.FromArgb(34, 255, 255, 255));
     private static readonly SolidColorBrush BrushRowHoverBg = new(Color.FromArgb(18, 255, 255, 255));
+    private static readonly SolidColorBrush BrushJumpIdleBg = new(Color.FromArgb(15, 255, 255, 255));
+    private static readonly SolidColorBrush BrushJumpHoverBg = new(Color.FromArgb(28, 255, 255, 255));
+    private static readonly SolidColorBrush BrushDividerSubtle = new(Color.FromArgb(16, 255, 255, 255));
+    private static readonly SolidColorBrush BrushPrimaryCtaBg = new(Color.FromArgb(236, 242, 242, 246));
+    private static readonly SolidColorBrush BrushPrimaryCtaFg = new(Color.FromArgb(255, 18, 20, 24));
+    private static readonly SolidColorBrush BrushSecondaryCtaBg = new(Color.FromArgb(24, 255, 255, 255));
+    private static readonly SolidColorBrush BrushErrorText = new(Color.FromArgb(230, 248, 198, 196));
     private static readonly SolidColorBrush BrushWhite = new(Color.FromArgb(245, 255, 255, 255));
     private static readonly SolidColorBrush BrushTextMid = new(Color.FromArgb(196, 255, 255, 255));
     private static readonly SolidColorBrush BrushTextDim = new(Color.FromArgb(128, 255, 255, 255));
@@ -92,11 +99,23 @@ public sealed partial class MainWindow : Window
     private double _lastFittedAspect;
     private bool _sleepPrevented;
 
-    // Playlist state
+    // Playlist, sorting & directory browse state (intentionally stateless across launches)
     private readonly List<PlaylistItem> _playlist = new();
     private int _playlistIndex = -1;
     private int _focusedPlaylistIndex = -1;
     private bool _showPlaylistDurations;
+    private PlaylistSortMode _sortMode = PlaylistSortMode.Name;
+    private bool _sortAsc = true;
+    private bool _sortMenuOpen;
+    private bool _sortBtnHovered;
+    private bool _sortPopoverHovered;
+    private string? _playingDir;
+    private string? _browseDir;
+    private readonly List<BrowseFolderItem> _browseFolders = new();
+    private readonly List<PlaylistItem> _browseVideos = new();
+    private int _browseScanId;
+    private int _durationProbeId;
+    private FrameworkElement? _activePlaylistRow;
     private RepeatMode _repeatMode = RepeatMode.Off;
     private bool _shuffle;
     private readonly List<int> _shuffleBag = new();
@@ -117,11 +136,25 @@ public sealed partial class MainWindow : Window
     private RectInt32? _lastNormalBounds;
     private TimeFormat _timeFormat = TimeFormat.Time;
 
-    // Update check, Frost slider & shutdown state
+    // Update check/download, Frost slider & shutdown state
     private bool _checkingUpdate;
+    private bool _downloadingUpdate;
+    private bool _installingUpdate;
+    private string? _updateErrorText;
+    private CancellationTokenSource? _updateCts;
     private UpdateCheckResult? _updateInfo;
     private bool _frostDragging;
     private bool _shutdownStarted;
+
+    // Aspect-locked drag-resize session origin (captured on WM_ENTERSIZEMOVE for zero-drift symmetric sizing)
+    private bool _sizingHasOrigin;
+    private bool _hideSidebarForResize;
+    private bool _hideTitleForResize;
+    private bool _systemDarkMode;
+    private Win32Native.RECT _sizingOrigRect;
+    private double _sizingOrigCenterX;
+    private double _sizingOrigCenterY;
+    private double _sizingOrigClientAr;
 
     public Action? BeforeProcessExit { get; set; }
 
@@ -187,6 +220,12 @@ public sealed partial class MainWindow : Window
             p.IsMaximizable = true;
         }
 
+        // Option 1: Match DWM shadow intensity to Windows' actual Light/Dark desktop theme
+        // (prevents WinUI 3 RequestedTheme="Dark" from forcing heavy Dark-Mode shadows onto Light desktops)
+        // while keeping a crisp neutral 1px border that blocks purple accent bleed.
+        Win32Native.SetCornerPreference(_mainHwnd, Win32Native.DWMWCP_ROUND);
+        SyncWindowFrameTheme(refreshSystemTheme: true);
+
         int w = Math.Max(WinMinW, _store.Window.Width);
         int h = Math.Max(WinMinH, _store.Window.Height);
         if (_store.Window.X.HasValue && _store.Window.Y.HasValue)
@@ -209,6 +248,8 @@ public sealed partial class MainWindow : Window
     {
         if (uMsg == Win32Native.WM_ERASEBKGND)
         {
+            // Required for DwmExtendFrameIntoClientArea(-1): black GDI fill (0x00000000) sets
+            // alpha=0 transparent glass on newly exposed resize regions so VideoHostWindow shows through.
             if (Win32Native.GetClientRect(hWnd, out var rc))
             {
                 Win32Native.FillRect(wParam, ref rc, Win32Native.GetStockObject(4));
@@ -226,6 +267,102 @@ public sealed partial class MainWindow : Window
             mmi.ptMinTrackSize.Y = Math.Max(mmi.ptMinTrackSize.Y, (int)Math.Round(WinMinH * scale));
             Marshal.StructureToPtr(mmi, lParam, false);
             return baseRes;
+        }
+
+        if (uMsg == Win32Native.WM_ENTERSIZEMOVE)
+        {
+            if (Win32Native.GetWindowRect(hWnd, out var wr))
+            {
+                _sizingOrigRect = wr;
+                _sizingOrigCenterX = (wr.Left + wr.Right) * 0.5;
+                _sizingOrigCenterY = (wr.Top + wr.Bottom) * 0.5;
+                _sizingOrigClientAr = Win32Native.GetClientRect(hWnd, out var cr) &&
+                                     cr.Right > cr.Left && cr.Bottom > cr.Top
+                    ? (double)(cr.Right - cr.Left) / (cr.Bottom - cr.Top)
+                    : 0;
+                _sizingHasOrigin = true;
+            }
+        }
+
+        if (uMsg == Win32Native.WM_EXITSIZEMOVE)
+        {
+            _sizingHasOrigin = false;
+            bool restoreSidebar = _hideSidebarForResize;
+            bool restoreTitle = _hideTitleForResize;
+            _hideSidebarForResize = false;
+            _hideTitleForResize = false;
+            _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: false);
+            _videoHost.SetLiveResizing(false);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                UpdateAdaptiveSidebarWidth();
+                UpdateAdaptiveOscLayout();
+                UpdateAdaptiveHomeCentering();
+                ClampSettingsCardIntoView();
+                UpdateNativeTitleBarDragRegion();
+                if (restoreSidebar && _rightOpen)
+                {
+                    SidebarPanel.Visibility = Visibility.Visible;
+                    _animSidebar.SetImmediate(0.0);
+                    SidebarPanel.Opacity = 0;
+                    SidebarTranslate.X = 18.0;
+                    _animSidebar.AnimateTo(1.0, 140, easeOut: true);
+                    EnsureMotionLoop();
+                }
+                if (restoreTitle && (ShouldHoldTitleBar() || IsCursorInTopBand()))
+                {
+                    SetTitleBarVisible(true, immediate: false);
+                }
+                SyncBackdropMasks(force: true);
+            });
+        }
+
+        if (uMsg == Win32Native.WM_SIZING)
+        {
+            if (!_hideSidebarForResize)
+            {
+                _hideSidebarForResize = true;
+                if (_hasMedia)
+                {
+                    _videoHost.SetLiveResizing(true);
+                    if (_titleVisible)
+                    {
+                        _hideTitleForResize = true;
+                        SetTitleBarVisible(false, immediate: true);
+                    }
+                }
+                if (_rightOpen)
+                {
+                    CloseSortPopover();
+                    SidebarPanel.Visibility = Visibility.Collapsed;
+                    _lastSidebar = (false, 0d, 0d, 0d, 0d, 0f);
+                    _backdrop.SetSidebarRect(false, 0, 0, 0, 0, 0f);
+                    UpdateAdaptiveHomeCentering();
+                }
+                if (_oscShown)
+                {
+                    HideOsc(immediate: true);
+                }
+            }
+
+            if (_hasMedia && !_isFullscreen && !_isMaximized &&
+                Win32Native.GetKeyState(Win32Native.VK_SHIFT) >= 0)
+            {
+                double ar = GetCurrentVideoAspectRatio();
+                // If the window started this drag at a non-video aspect ratio (e.g. video opened while
+                // sidebar was open and FitWindowToVideo was frozen, or after a Shift free-resize),
+                // lock to the starting client ratio so dragging never jumps on the first pixel.
+                if (_sizingHasOrigin && _sizingOrigClientAr > 0 && ar > 0 &&
+                    Math.Abs(_sizingOrigClientAr - ar) / ar > 0.025)
+                {
+                    ar = _sizingOrigClientAr;
+                }
+                if (ar > 0)
+                {
+                    ApplyAspectLockedSizing(hWnd, (int)wParam.ToInt64(), lParam, ar);
+                    return (IntPtr)1;
+                }
+            }
         }
 
         if (uMsg == Win32Native.WM_NCRBUTTONDOWN && wParam.ToInt64() == Win32Native.HTCAPTION)
@@ -273,24 +410,183 @@ public sealed partial class MainWindow : Window
             HandleNcMouseLeave();
         }
 
+        if (uMsg == Win32Native.WM_WINDOWPOSCHANGED)
+        {
+            // MainWindow's new client rect is already committed in win32k before DefSubclassProc;
+            // syncing VideoHostWindow + opaque backing synchronously here keeps all layers in
+            // 0ms lockstep on the exact same DWM VSync and gives libmpv's async vo thread an
+            // immediate ResizeBuffers head-start in parallel with WinUI 3.
+            _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: false);
+        }
+
         IntPtr res = Win32Native.DefSubclassProc(hWnd, uMsg, wParam, lParam);
         switch (uMsg)
         {
             case Win32Native.WM_DWMCOMPOSITIONCHANGED:
                 _backdrop.ReapplyDwmTransparency();
+                SyncWindowFrameTheme(refreshSystemTheme: true);
+                break;
+            case Win32Native.WM_SETTINGCHANGE:
+            case Win32Native.WM_THEMECHANGED:
+                SyncWindowFrameTheme(refreshSystemTheme: true);
+                break;
+            case Win32Native.WM_NCACTIVATE:
+                SyncWindowFrameTheme(refreshSystemTheme: false);
+                break;
+            case Win32Native.WM_DISPLAYCHANGE:
+                _videoHost.RefreshVirtualScreenBounds(hWnd, _isFullscreen);
                 break;
             case Win32Native.WM_ACTIVATE:
                 _backdrop.ReapplyDwmTransparency();
+                SyncWindowFrameTheme(refreshSystemTheme: false);
                 _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: true);
-                break;
-            case Win32Native.WM_WINDOWPOSCHANGED:
-                _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: false);
                 break;
             case Win32Native.WM_DESTROY:
                 Win32Native.RemoveWindowSubclass(hWnd, _subclassProc, SubclassId);
                 break;
         }
         return res;
+    }
+
+    private void SyncWindowFrameTheme() => SyncWindowFrameTheme(refreshSystemTheme: false);
+
+    private void SyncWindowFrameTheme(bool refreshSystemTheme)
+    {
+        if (refreshSystemTheme) _systemDarkMode = Win32Native.IsSystemDarkMode();
+        Win32Native.SetDarkMode(_mainHwnd, _systemDarkMode);
+        Win32Native.SetBorderColor(_mainHwnd, 0x004A4646);
+    }
+
+    private void ApplyAspectLockedSizing(IntPtr hWnd, int edge, IntPtr lParam, double ar)
+    {
+        var rect = Marshal.PtrToStructure<Win32Native.RECT>(lParam);
+        GetWindowFrameDelta(hWnd, out int ncW, out int ncH);
+
+        uint dpi = Win32Native.GetDpiForWindow(hWnd);
+        double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+        int minClientW = Math.Max(1, (int)Math.Round(WinMinW * scale) - ncW);
+        int minClientH = Math.Max(1, (int)Math.Round(WinMinH * scale) - ncH);
+
+        int effMinW = Math.Max(minClientW, (int)Math.Ceiling(minClientH * ar));
+        int effMinH = Math.Max(minClientH, (int)Math.Ceiling(minClientW / ar));
+
+        Win32Native.GetMonitorRects(hWnd, out var mon, out _);
+        int maxClientW = Math.Max(effMinW, (mon.Right - mon.Left) - ncW);
+        int maxClientH = Math.Max(effMinH, (mon.Bottom - mon.Top) - ncH);
+        int effMaxW = Math.Max(effMinW, Math.Min(maxClientW, (int)Math.Floor(maxClientH * ar)));
+        int effMaxH = Math.Max(effMinH, Math.Min(maxClientH, (int)Math.Floor(maxClientW / ar)));
+
+        // Compute dragged dimensions strictly against the locked WM_ENTERSIZEMOVE opposite edge
+        // so the anchored side can never drift by even 1px during rapid drags.
+        int refRight = (_sizingHasOrigin && edge is Win32Native.WMSZ_LEFT or Win32Native.WMSZ_TOPLEFT or Win32Native.WMSZ_BOTTOMLEFT)
+            ? _sizingOrigRect.Right : rect.Right;
+        int refLeft = (_sizingHasOrigin && edge is Win32Native.WMSZ_RIGHT or Win32Native.WMSZ_TOPRIGHT or Win32Native.WMSZ_BOTTOMRIGHT)
+            ? _sizingOrigRect.Left : rect.Left;
+        int refBottom = (_sizingHasOrigin && edge is Win32Native.WMSZ_TOP or Win32Native.WMSZ_TOPLEFT or Win32Native.WMSZ_TOPRIGHT)
+            ? _sizingOrigRect.Bottom : rect.Bottom;
+        int refTop = (_sizingHasOrigin && edge is Win32Native.WMSZ_BOTTOM or Win32Native.WMSZ_BOTTOMLEFT or Win32Native.WMSZ_BOTTOMRIGHT)
+            ? _sizingOrigRect.Top : rect.Top;
+
+        int cw = Math.Max(1, (refRight - refLeft) - ncW);
+        int ch = Math.Max(1, (refBottom - refTop) - ncH);
+
+        int finalCw, finalCh;
+        switch (edge)
+        {
+            case Win32Native.WMSZ_LEFT:
+            case Win32Native.WMSZ_RIGHT:
+                finalCw = Math.Clamp(cw, effMinW, effMaxW);
+                finalCh = Math.Clamp((int)Math.Round(finalCw / ar), effMinH, effMaxH);
+                break;
+
+            case Win32Native.WMSZ_TOP:
+            case Win32Native.WMSZ_BOTTOM:
+                finalCh = Math.Clamp(ch, effMinH, effMaxH);
+                finalCw = Math.Clamp((int)Math.Round(finalCh * ar), effMinW, effMaxW);
+                break;
+
+            default:
+                // Corner drag: smooth orthogonal projection onto the aspect ray (ar, 1) so moving slightly
+                // off-diagonal never triggers a discontinuous axis-flip size jump.
+                double projH = (cw * ar + ch) / (ar * ar + 1.0);
+                finalCh = Math.Clamp((int)Math.Round(projH), effMinH, effMaxH);
+                finalCw = Math.Clamp((int)Math.Round(finalCh * ar), effMinW, effMaxW);
+                break;
+        }
+
+        int finalW = finalCw + ncW;
+        int finalH = finalCh + ncH;
+
+        // Flat edges expand/contract symmetrically around the locked initial center; corners pin the opposite corner
+        if (edge is Win32Native.WMSZ_LEFT or Win32Native.WMSZ_RIGHT)
+        {
+            if (edge == Win32Native.WMSZ_LEFT)
+            {
+                if (_sizingHasOrigin) rect.Right = _sizingOrigRect.Right;
+                rect.Left = rect.Right - finalW;
+            }
+            else
+            {
+                if (_sizingHasOrigin) rect.Left = _sizingOrigRect.Left;
+                rect.Right = rect.Left + finalW;
+            }
+
+            double cy = _sizingHasOrigin ? _sizingOrigCenterY : (rect.Top + rect.Bottom) * 0.5;
+            int top = (int)Math.Round(cy - finalH * 0.5);
+            if (top < mon.Top) top = mon.Top;
+            if (top + finalH > mon.Bottom) top = Math.Max(mon.Top, mon.Bottom - finalH);
+            rect.Top = top;
+            rect.Bottom = top + finalH;
+        }
+        else if (edge is Win32Native.WMSZ_TOP or Win32Native.WMSZ_BOTTOM)
+        {
+            if (edge == Win32Native.WMSZ_TOP)
+            {
+                if (_sizingHasOrigin) rect.Bottom = _sizingOrigRect.Bottom;
+                rect.Top = rect.Bottom - finalH;
+            }
+            else
+            {
+                if (_sizingHasOrigin) rect.Top = _sizingOrigRect.Top;
+                rect.Bottom = rect.Top + finalH;
+            }
+
+            double cx = _sizingHasOrigin ? _sizingOrigCenterX : (rect.Left + rect.Right) * 0.5;
+            int left = (int)Math.Round(cx - finalW * 0.5);
+            if (left < mon.Left) left = mon.Left;
+            if (left + finalW > mon.Right) left = Math.Max(mon.Left, mon.Right - finalW);
+            rect.Left = left;
+            rect.Right = left + finalW;
+        }
+        else
+        {
+            bool anchorRight = edge is Win32Native.WMSZ_TOPLEFT or Win32Native.WMSZ_BOTTOMLEFT;
+            bool anchorBottom = edge is Win32Native.WMSZ_TOPLEFT or Win32Native.WMSZ_TOPRIGHT;
+
+            if (anchorRight)
+            {
+                if (_sizingHasOrigin) rect.Right = _sizingOrigRect.Right;
+                rect.Left = rect.Right - finalW;
+            }
+            else
+            {
+                if (_sizingHasOrigin) rect.Left = _sizingOrigRect.Left;
+                rect.Right = rect.Left + finalW;
+            }
+
+            if (anchorBottom)
+            {
+                if (_sizingHasOrigin) rect.Bottom = _sizingOrigRect.Bottom;
+                rect.Top = rect.Bottom - finalH;
+            }
+            else
+            {
+                if (_sizingHasOrigin) rect.Top = _sizingOrigRect.Top;
+                rect.Bottom = rect.Top + finalH;
+            }
+        }
+
+        Marshal.StructureToPtr(rect, lParam, false);
     }
 
     private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
@@ -318,6 +614,8 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
     {
         _backdrop.ReapplyDwmTransparency();
+        SyncWindowFrameTheme();
+        DispatcherQueue.TryEnqueue(SyncWindowFrameTheme);
         _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
         if (args.WindowActivationState == WindowActivationState.Deactivated)
         {
@@ -339,6 +637,7 @@ public sealed partial class MainWindow : Window
         _shutdownStarted = true;
 
         // 1. Instant (< 1ms) visual hide before any teardown so the window never freezes or spins on close
+        try { _updateCts?.Cancel(); } catch { }
         Win32Native.ShowWindow(_mainHwnd, Win32Native.SW_HIDE);
         _videoHost.Hide();
         _thumbs.Hide();
@@ -368,7 +667,8 @@ public sealed partial class MainWindow : Window
         _nativeDropTarget.Dispose();
         _backdrop.Dispose();
 
-        // 4. Tear down both libmpv D3D11/WASAPI contexts off the UI thread with a hard 320ms budget
+        // 4. Detach DirectComposition swapchain reference, then tear down libmpv off the UI thread
+        _videoHost.ClearSwapChain();
         var cleanup = Task.Run(() =>
         {
             try { _thumbs.Dispose(); } catch { }
@@ -414,7 +714,9 @@ public sealed partial class MainWindow : Window
     private void ApplyLocalization()
     {
         HomeOpenText.Text = T("empty.openFile");
+        HomeLastDirPrefixText.Text = T("empty.lastDirPrefix");
         EmptyHintText.Text = T("empty.hint");
+        UpdateHomeLastDirUi();
         ToolTipService.SetToolTip(WinMinBtn, T("win.minimize"));
         ToolTipService.SetToolTip(WinCloseBtn, T("win.close"));
         UpdateCaptionIcons();
@@ -435,9 +737,14 @@ public sealed partial class MainWindow : Window
         PlaylistEmptyText.Text = T("pl.empty");
         PlaylistDropHintText.Text = T("pl.dropHint");
         ToolTipService.SetToolTip(ShuffleBtn, T("pl.shuffle"));
-        ToolTipService.SetToolTip(ToggleDurBtn, T("pl.showDur"));
+        ToolTipService.SetToolTip(SortBtn, T("pl.sortTooltip"));
+        SortNameLabel.Text = T("pl.sortName");
+        SortTimeLabel.Text = T("pl.sortTime");
+        SortDurLabel.Text = T("pl.sortDuration");
+        ToolTipService.SetToolTip(NowPlayingJumpBar, T("pl.backToPlaying"));
         ToolTipService.SetToolTip(AddFilesBtn, T("pl.addTooltip"));
         ToolTipService.SetToolTip(ClearPlaylistBtn, T("pl.clearTooltip"));
+        UpdateSortPopoverUi();
         UpdateRepeatShuffleUi();
 
         SecAudioLabel.Text = T("panel.audio");
@@ -472,6 +779,7 @@ public sealed partial class MainWindow : Window
         UpdateScreenshotDirUi();
         UpdateAboutButtonUi();
         BuildShortcutsMatrix();
+        if (_rightOpen && _rightTab == RightPanelTab.Playlist) RebuildPlaylistUi();
         RebuildTracksUi();
         if (_menuOpen) RebuildContextMenu();
         DispatcherQueue.TryEnqueue(() =>
@@ -521,17 +829,99 @@ public sealed partial class MainWindow : Window
 
     private void UpdateAboutButtonUi()
     {
-        AboutVersionText.Text = $"v{UpdateChecker.AppVersion}";
-        if (_checkingUpdate)
+        UpdateFallbackLinkBtn.Content = T("about.openGithub");
+        UpdateCancelBtn.Content = T("about.cancel");
+        UpdateGitHubBtn.Content = T("about.openGithub");
+
+        if (_downloadingUpdate)
         {
-            CheckUpdateBtn.Content = T("about.checking");
-            CheckUpdateBtn.IsEnabled = false;
+            AboutVersionText.Text = $"v{UpdateChecker.AppVersion} → v{_updateInfo?.LatestVersion}";
+            UpdateBtnRow.Visibility = Visibility.Collapsed;
+            UpdateHintText.Visibility = Visibility.Collapsed;
+            UpdateProgressHost.Visibility = Visibility.Visible;
+            UpdateCancelBtn.Visibility = Visibility.Visible;
+            UpdateFallbackLinkBtn.Visibility = Visibility.Visible;
             return;
         }
+
+        if (_installingUpdate)
+        {
+            AboutVersionText.Text = $"v{_updateInfo?.LatestVersion}";
+            UpdateBtnRow.Visibility = Visibility.Collapsed;
+            UpdateHintText.Visibility = Visibility.Visible;
+            UpdateHintText.Foreground = BrushWhite;
+            UpdateHintText.Text = T("about.installing");
+            UpdateProgressHost.Visibility = Visibility.Visible;
+            UpdateSpeedText.Text = "";
+            UpdatePctText.Text = "100%";
+            UpdateFill.Width = UpdateTrack.ActualWidth > 1 ? UpdateTrack.ActualWidth : 264;
+            UpdateCancelBtn.Visibility = Visibility.Collapsed;
+            UpdateFallbackLinkBtn.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        UpdateProgressHost.Visibility = Visibility.Collapsed;
+        UpdateBtnRow.Visibility = Visibility.Visible;
+
+        if (_checkingUpdate)
+        {
+            AboutVersionText.Text = $"v{UpdateChecker.AppVersion}";
+            CheckUpdateBtn.Content = T("about.checking");
+            CheckUpdateBtn.IsEnabled = false;
+            CheckUpdateBtn.Background = BrushSecondaryCtaBg;
+            CheckUpdateBtn.Foreground = BrushWhite;
+            UpdateGitHubBtn.Visibility = Visibility.Collapsed;
+            UpdateHintText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         CheckUpdateBtn.IsEnabled = true;
+
+        if (_updateInfo?.Status == "available" && !string.IsNullOrEmpty(_updateInfo.LatestVersion))
+        {
+            AboutVersionText.Text = $"v{UpdateChecker.AppVersion} → v{_updateInfo.LatestVersion}";
+            bool hasDirectSetup = !string.IsNullOrEmpty(_updateInfo.SetupDownloadUrl);
+
+            if (!string.IsNullOrEmpty(_updateErrorText))
+            {
+                CheckUpdateBtn.Content = T("about.retry");
+                CheckUpdateBtn.Background = BrushPrimaryCtaBg;
+                CheckUpdateBtn.Foreground = BrushPrimaryCtaFg;
+                UpdateGitHubBtn.Visibility = Visibility.Visible;
+                UpdateHintText.Text = _updateErrorText;
+                UpdateHintText.Foreground = BrushErrorText;
+                UpdateHintText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                CheckUpdateBtn.Content = hasDirectSetup
+                    ? T("about.newVersion", ("v", _updateInfo.LatestVersion!))
+                    : T("about.newVersionWeb", ("v", _updateInfo.LatestVersion!));
+                CheckUpdateBtn.Background = BrushPrimaryCtaBg;
+                CheckUpdateBtn.Foreground = BrushPrimaryCtaFg;
+                UpdateGitHubBtn.Visibility = Visibility.Collapsed;
+                if (hasDirectSetup && _updateInfo.SetupFileSize > 0)
+                {
+                    int mb = (int)Math.Max(1, Math.Round(_updateInfo.SetupFileSize / (1024.0 * 1024.0)));
+                    UpdateHintText.Text = T("about.updateHint", ("mb", mb));
+                    UpdateHintText.Foreground = BrushTextDim;
+                    UpdateHintText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    UpdateHintText.Visibility = Visibility.Collapsed;
+                }
+            }
+            return;
+        }
+
+        AboutVersionText.Text = $"v{UpdateChecker.AppVersion}";
+        CheckUpdateBtn.Background = BrushSecondaryCtaBg;
+        CheckUpdateBtn.Foreground = BrushWhite;
+        UpdateGitHubBtn.Visibility = Visibility.Collapsed;
+        UpdateHintText.Visibility = Visibility.Collapsed;
         CheckUpdateBtn.Content = _updateInfo?.Status switch
         {
-            "available" when !string.IsNullOrEmpty(_updateInfo.LatestVersion) => T("about.newVersion", ("v", _updateInfo.LatestVersion!)),
             "latest" => T("about.upToDate"),
             "error" => T("about.checkFailed"),
             _ => T("about.checkUpdate")
@@ -564,7 +954,8 @@ public sealed partial class MainWindow : Window
         });
         PopulateShortcutGroup(ScGroupList, "sc.secList", new (string desc, string? prefix, string[] keys)[]
         {
-            ("sc.toggleDur", null, ["F4"]),
+            ("sc.toggleSidebar", null, ["Tab"]),
+            ("sc.parentDir", null, ["Backspace"]),
             ("sc.delList", null, ["Del"]),
             ("sc.trashFile", null, ["Shift", "Del"])
         });
@@ -635,19 +1026,106 @@ public sealed partial class MainWindow : Window
     private void RebuildPlaylistUi()
     {
         PlaylistStack.Children.Clear();
-        PlaylistEmptyText.Visibility = _playlist.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _activePlaylistRow = null;
         ClearPlaylistBtn.IsEnabled = _playlist.Count > 0;
 
-        for (int i = 0; i < _playlist.Count; i++)
+        // Pure top path bar (Dir Option C)
+        if (_browseDir is not null)
+        {
+            BrowsePathBar.Visibility = Visibility.Visible;
+            string displayPath = _browseDir == ThisPcSentinel ? T("pl.thisPc") : _browseDir;
+            BrowsePathText.Text = displayPath;
+            ToolTipService.SetToolTip(BrowsePathBar, displayPath);
+        }
+        else
+        {
+            BrowsePathBar.Visibility = Visibility.Collapsed;
+        }
+
+        // Bottom quick-locate strip (visible only when browsing away from active playing directory)
+        bool showJumpBar = _hasMedia && _browseDir is not null && !IsBrowsingPlayingDir();
+        NowPlayingJumpBar.Visibility = showJumpBar ? Visibility.Visible : Visibility.Collapsed;
+        if (showJumpBar)
+        {
+            NowPlayingJumpText.Text = _currentFilename;
+        }
+
+        bool viewingActive = IsViewingActivePlaylist();
+        var videos = viewingActive ? _playlist : _browseVideos;
+        string? parentTarget = GetParentBrowseTarget(_browseDir);
+        bool hasParent = parentTarget is not null;
+        bool hasFolders = _browseDir is not null && _browseFolders.Count > 0;
+
+        PlaylistEmptyText.Visibility = (!hasParent && !hasFolders && videos.Count == 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        // 1. Minimal '..' parent row
+        if (hasParent)
+        {
+            string target = parentTarget!;
+            var parentRow = CreateBrowseNavRow(
+                label: "..",
+                iconPathData: "M12,19 V5 M5,12 L12,5 L19,12",
+                isDrive: false,
+                dimLabel: true,
+                onTap: () => NavigateBrowseDir(target));
+            PlaylistStack.Children.Add(parentRow);
+        }
+
+        // 2. Video-containing subfolders (or local drives in This PC)
+        if (hasFolders)
+        {
+            foreach (var folder in _browseFolders)
+            {
+                string target = folder.Path;
+                var folderRow = CreateBrowseNavRow(
+                    label: folder.Name,
+                    iconPathData: folder.IsDrive
+                        ? "M4,7 H20 A2,2 0 0,1 22,9 V15 A2,2 0 0,1 20,17 H4 A2,2 0 0,1 2,15 V9 A2,2 0 0,1 4,7 Z"
+                        : "M3,7 A2,2 0 0,1 5,5 H9 L11,7 H19 A2,2 0 0,1 21,9 V17 A2,2 0 0,1 19,19 H5 A2,2 0 0,1 3,17 Z",
+                    isDrive: folder.IsDrive,
+                    dimLabel: false,
+                    onTap: () => NavigateBrowseDir(target));
+                PlaylistStack.Children.Add(folderRow);
+            }
+        }
+
+        // Subtle separator between folders and video files
+        if ((hasParent || hasFolders) && videos.Count > 0)
+        {
+            PlaylistStack.Children.Add(new Border
+            {
+                Height = 1,
+                Margin = new Thickness(8, 3, 8, 3),
+                Background = BrushDividerSubtle
+            });
+        }
+
+        // Empty folder hint (still keeps '..' immediately clickable above)
+        if (hasParent && !hasFolders && videos.Count == 0)
+        {
+            PlaylistStack.Children.Add(new TextBlock
+            {
+                Text = T("pl.emptyFolder"),
+                FontSize = 12,
+                Foreground = BrushTextDim,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 28, 0, 0)
+            });
+        }
+
+        // 3. Video file rows
+        for (int i = 0; i < videos.Count; i++)
         {
             int idx = i;
-            var item = _playlist[i];
-            bool isActive = i == _playlistIndex;
-            bool isFocused = i == _focusedPlaylistIndex && !isActive;
+            var item = videos[i];
+            bool isActive = viewingActive && i == _playlistIndex;
+            bool isFocused = viewingActive && i == _focusedPlaylistIndex && !isActive;
 
             var rowGrid = new Grid
             {
-                Height = 35,
+                Height = 34,
                 Padding = new Thickness(0, 0, 6, 0),
                 Background = isActive ? BrushRowActiveBg : isFocused ? BrushRowHoverBg : BrushTransparent,
                 BorderBrush = isActive ? BrushRowActiveBorder : BrushTransparent,
@@ -662,6 +1140,7 @@ public sealed partial class MainWindow : Window
 
             if (isActive)
             {
+                _activePlaylistRow = rowGrid;
                 var indicator = new Border
                 {
                     Width = 2.5,
@@ -705,47 +1184,58 @@ public sealed partial class MainWindow : Window
                     FontSize = 11,
                     Foreground = BrushTextDim,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 4, 0)
+                    Margin = new Thickness(0, 0, viewingActive ? 4 : 2, 0)
                 };
                 Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(durBlock, FontNumeralAlignment.Tabular);
                 Grid.SetColumn(durBlock, 3);
                 rowGrid.Children.Add(durBlock);
             }
 
-            var delBtn = new Button
+            Button? delBtn = null;
+            if (viewingActive)
             {
-                Content = "✕",
-                FontSize = 9.5,
-                Width = 22,
-                Height = 22,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(5),
-                Background = BrushTransparent,
-                BorderThickness = new Thickness(0),
-                Foreground = BrushTextDim,
-                Opacity = 0,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            ToolTipService.SetToolTip(delBtn, T("pl.removeFromList"));
-            delBtn.Click += (_, _) => RemovePlaylistIndex(idx);
-            Grid.SetColumn(delBtn, 4);
-            rowGrid.Children.Add(delBtn);
+                delBtn = new Button
+                {
+                    Content = "✕",
+                    FontSize = 9.5,
+                    Width = 22,
+                    Height = 22,
+                    Padding = new Thickness(0),
+                    CornerRadius = new CornerRadius(5),
+                    Background = BrushTransparent,
+                    BorderThickness = new Thickness(0),
+                    Foreground = BrushTextDim,
+                    Opacity = 0,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                ToolTipService.SetToolTip(delBtn, T("pl.removeFromList"));
+                delBtn.Click += (_, _) => RemovePlaylistIndex(idx);
+                Grid.SetColumn(delBtn, 4);
+                rowGrid.Children.Add(delBtn);
+            }
 
             rowGrid.PointerEntered += (_, _) =>
             {
                 if (!isActive) rowGrid.Background = BrushRowHoverBg;
-                delBtn.Opacity = 1;
+                if (delBtn is not null) delBtn.Opacity = 1;
             };
             rowGrid.PointerExited += (_, _) =>
             {
                 rowGrid.Background = isActive ? BrushRowActiveBg : isFocused ? BrushRowHoverBg : BrushTransparent;
-                delBtn.Opacity = 0;
+                if (delBtn is not null) delBtn.Opacity = 0;
             };
             rowGrid.Tapped += (_, e) =>
             {
-                if (e.OriginalSource is FrameworkElement fe && IsDescendantOf(fe, delBtn)) return;
-                _focusedPlaylistIndex = idx;
-                LoadPlaylistItem(idx);
+                if (delBtn is not null && e.OriginalSource is FrameworkElement fe && IsDescendantOf(fe, delBtn)) return;
+                if (viewingActive)
+                {
+                    _focusedPlaylistIndex = idx;
+                    LoadPlaylistItem(idx);
+                }
+                else
+                {
+                    PlayBrowsedVideo(idx);
+                }
             };
 
             PlaylistStack.Children.Add(rowGrid);
@@ -754,16 +1244,74 @@ public sealed partial class MainWindow : Window
         UpdateNavButtonStates();
     }
 
+    private static Grid CreateBrowseNavRow(string label, string iconPathData, bool isDrive, bool dimLabel, Action onTap)
+    {
+        var row = new Grid
+        {
+            Height = 31,
+            Padding = new Thickness(0, 0, 8, 0),
+            Background = BrushTransparent,
+            CornerRadius = new CornerRadius(6)
+        };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var canvas = new Canvas { Width = 24, Height = 24 };
+        canvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Path
+        {
+            Data = (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Geometry), iconPathData),
+            Stroke = dimLabel ? BrushTextDim : BrushIconDim,
+            StrokeThickness = 1.7,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round
+        });
+        if (isDrive)
+        {
+            var dot = new Ellipse { Width = 2.4, Height = 2.4, Fill = BrushIconDim };
+            Canvas.SetLeft(dot, 16.5);
+            Canvas.SetTop(dot, 11.8);
+            canvas.Children.Add(dot);
+        }
+
+        var icon = new Viewbox
+        {
+            Width = dimLabel ? 11.5 : 13,
+            Height = dimLabel ? 11.5 : 13,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = canvas
+        };
+        Grid.SetColumn(icon, 1);
+        row.Children.Add(icon);
+
+        var text = new TextBlock
+        {
+            Text = label,
+            FontSize = dimLabel ? 12 : 12.5,
+            Foreground = dimLabel ? BrushTextDim : BrushTextMid,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 4, 0)
+        };
+        if (!dimLabel) ToolTipService.SetToolTip(text, label);
+        Grid.SetColumn(text, 2);
+        row.Children.Add(text);
+
+        row.PointerEntered += (_, _) => row.Background = BrushRowHoverBg;
+        row.PointerExited += (_, _) => row.Background = BrushTransparent;
+        row.Tapped += (_, _) => onTap();
+        return row;
+    }
+
     private void ScrollActivePlaylistIntoView()
     {
-        if (_playlistIndex < 0 || _playlistIndex >= PlaylistStack.Children.Count) return;
-        if (PlaylistStack.Children[_playlistIndex] is FrameworkElement row)
+        if (_activePlaylistRow is not FrameworkElement row) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                try { row.StartBringIntoView(); } catch { }
-            });
-        }
+            try { row.StartBringIntoView(); } catch { }
+        });
     }
 
     private static bool IsDescendantOf(DependencyObject? child, DependencyObject target)
@@ -893,12 +1441,46 @@ public sealed partial class MainWindow : Window
 
         RepeatBtn.Background = _repeatMode != RepeatMode.Off ? BrushChoiceActiveBg : BrushTransparent;
         ShuffleBtn.Background = _shuffle ? BrushChoiceActiveBg : BrushTransparent;
-        ToggleDurBtn.Background = _showPlaylistDurations ? BrushChoiceActiveBg : BrushTransparent;
+        bool sortActive = _sortMenuOpen || _sortMode != PlaylistSortMode.Name || !_sortAsc;
+        SortBtn.Background = sortActive ? BrushChoiceActiveBg : BrushTransparent;
 
         IconShuffle.Stroke = _shuffle ? BrushIconBright : BrushIconDim;
-        IconDurCircle.Stroke = _showPlaylistDurations ? BrushIconBright : BrushIconDim;
-        IconDurHand.Stroke = _showPlaylistDurations ? BrushIconBright : BrushIconDim;
+        IconSort.Stroke = sortActive ? BrushIconBright : BrushIconDim;
         UpdateNavButtonStates();
+    }
+
+    private void UpdateSortPopoverUi()
+    {
+        string arrow = _sortAsc ? "↑" : "↓";
+        ApplySortRowStyle(SortNameLabel, SortNameArrow, _sortMode == PlaylistSortMode.Name, arrow);
+        ApplySortRowStyle(SortTimeLabel, SortTimeArrow, _sortMode == PlaylistSortMode.Modified, arrow);
+        ApplySortRowStyle(SortDurLabel, SortDurArrow, _sortMode == PlaylistSortMode.Duration, arrow);
+    }
+
+    private static void ApplySortRowStyle(TextBlock label, TextBlock arrowText, bool selected, string arrow)
+    {
+        label.Foreground = selected ? BrushWhite : BrushChoiceIdleFg;
+        arrowText.Text = selected ? arrow : "";
+    }
+
+    private void OpenSortPopover()
+    {
+        _sortMenuHideTimer.Stop();
+        _sortMenuOpen = true;
+        UpdateSortPopoverUi();
+        SortPopover.Visibility = Visibility.Visible;
+        UpdateRepeatShuffleUi();
+    }
+
+    private void CloseSortPopover()
+    {
+        _sortMenuHideTimer.Stop();
+        if (!_sortMenuOpen && SortPopover.Visibility == Visibility.Collapsed) return;
+        _sortMenuOpen = false;
+        _sortBtnHovered = false;
+        _sortPopoverHovered = false;
+        SortPopover.Visibility = Visibility.Collapsed;
+        UpdateRepeatShuffleUi();
     }
 
     private void UpdateNavButtonStates()
@@ -1018,8 +1600,85 @@ public sealed partial class MainWindow : Window
     // =========================================================================
 
     private void OpenFileBtn_Click(object sender, RoutedEventArgs e) => _ = OpenFileDialogAsync();
+    private void HomeLastDirBtn_Click(object sender, RoutedEventArgs e) => OpenHomeLastDir();
     private void AddFilesBtn_Click(object sender, RoutedEventArgs e) => _ = OpenFileDialogAsync(append: true);
     private void LoadSubBtn_Click(object sender, RoutedEventArgs e) => _ = OpenSubtitleDialogAsync();
+
+    private string? GetValidLastOpenedDir()
+    {
+        string? dir = _store.Window.LastOpenedDir;
+        if (string.IsNullOrWhiteSpace(dir)) return null;
+        try
+        {
+            return Directory.Exists(dir) ? NormalizeDir(dir) : null;
+        }
+        catch { return null; }
+    }
+
+    private static string FormatFolderShortName(string dir)
+    {
+        string trimmed = dir.TrimEnd('\\', '/');
+        if (trimmed.Length == 2 && trimmed[1] == ':') return trimmed + "\\";
+        string name = System.IO.Path.GetFileName(trimmed);
+        return string.IsNullOrEmpty(name) ? dir : name;
+    }
+
+    private void UpdateHomeLastDirUi()
+    {
+        string? dir = GetValidLastOpenedDir();
+        if (dir is not null)
+        {
+            HomeLastDirNameText.Text = FormatFolderShortName(dir);
+            ToolTipService.SetToolTip(HomeLastDirBtn, dir);
+            HomeLastDirBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            HomeLastDirBtn.Visibility = Visibility.Collapsed;
+        }
+        if (!_hasMedia)
+        {
+            DispatcherQueue.TryEnqueue(UpdateNativeTitleBarDragRegion);
+        }
+    }
+
+    private void OpenHomeLastDir()
+    {
+        if (!_hasMedia && _rightOpen)
+        {
+            SetRightOpen(false);
+            return;
+        }
+        string? dir = GetValidLastOpenedDir();
+        if (dir is null)
+        {
+            UpdateHomeLastDirUi();
+            return;
+        }
+        SetRightTab(RightPanelTab.Playlist);
+        NavigateBrowseDir(dir);
+        SetRightOpen(true);
+    }
+
+    private void EmptyStatePanel_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject src &&
+            (IsDescendantOf(src, HomeOpenBtn) || IsDescendantOf(src, HomeLastDirBtn)))
+        {
+            return;
+        }
+        if (_menuOpen)
+        {
+            _lastDismissedAt = Environment.TickCount64;
+            CloseContextMenu();
+            return;
+        }
+        if (_rightOpen)
+        {
+            _lastDismissedAt = Environment.TickCount64;
+            SetRightOpen(false);
+        }
+    }
 
     private async Task OpenFileDialogAsync(bool append = false)
     {
@@ -1181,17 +1840,115 @@ public sealed partial class MainWindow : Window
 
     private async void CheckUpdateBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_checkingUpdate) return;
-        if (_updateInfo?.Status == "available" && !string.IsNullOrEmpty(_updateInfo.Url))
+        if (_checkingUpdate || _downloadingUpdate || _installingUpdate) return;
+
+        if (_updateInfo?.Status == "available")
         {
-            try { Process.Start(new ProcessStartInfo(_updateInfo.Url) { UseShellExecute = true }); } catch { }
+            if (!string.IsNullOrEmpty(_updateInfo.SetupDownloadUrl))
+            {
+                await StartInAppUpdateDownloadAsync(_updateInfo);
+                return;
+            }
+            if (!string.IsNullOrEmpty(_updateInfo.Url))
+            {
+                try { Process.Start(new ProcessStartInfo(_updateInfo.Url) { UseShellExecute = true }); } catch { }
+            }
             return;
         }
+
         _checkingUpdate = true;
+        _updateErrorText = null;
         UpdateAboutButtonUi();
         _updateInfo = await UpdateChecker.CheckAsync();
         _checkingUpdate = false;
         UpdateAboutButtonUi();
+    }
+
+    private async Task StartInAppUpdateDownloadAsync(UpdateCheckResult info)
+    {
+        _updateCts?.Dispose();
+        _updateCts = new CancellationTokenSource();
+        var ct = _updateCts.Token;
+
+        _downloadingUpdate = true;
+        _installingUpdate = false;
+        _updateErrorText = null;
+        UpdateFill.Width = 0;
+        UpdatePctText.Text = "0%";
+        UpdateSpeedText.Text = info.SetupFileSize > 0
+            ? $"0.0 / {info.SetupFileSize / (1024.0 * 1024.0):F1} MB"
+            : "0.0 MB";
+        UpdateAboutButtonUi();
+
+        var progress = new Progress<UpdateDownloadProgress>(p =>
+        {
+            if (!_downloadingUpdate) return;
+            double total = p.TotalBytes > 0 ? p.TotalBytes : Math.Max(1, info.SetupFileSize);
+            double frac = total > 0 ? Math.Clamp(p.BytesReceived / total, 0.0, 1.0) : 0.0;
+            double trackW = UpdateTrack.ActualWidth > 1 ? UpdateTrack.ActualWidth : 264.0;
+            UpdateFill.Width = trackW * frac;
+            UpdatePctText.Text = $"{(int)Math.Round(frac * 100)}%";
+
+            double doneMb = p.BytesReceived / (1024.0 * 1024.0);
+            double totalMb = total / (1024.0 * 1024.0);
+            double mbps = p.BytesPerSecond / (1024.0 * 1024.0);
+            UpdateSpeedText.Text = mbps >= 0.05
+                ? $"{doneMb:F1} / {totalMb:F1} MB · {mbps:F1} MB/s"
+                : $"{doneMb:F1} / {totalMb:F1} MB";
+        });
+
+        try
+        {
+            string downloadedExe = await UpdateChecker.DownloadSetupAsync(info, progress, ct);
+            _downloadingUpdate = false;
+            _installingUpdate = true;
+            UpdateAboutButtonUi();
+
+            await Task.Delay(260);
+            bool willSelfReplace = UpdateChecker.LaunchDownloadedUpdater(downloadedExe);
+            if (willSelfReplace)
+            {
+                PerformFastShutdown();
+            }
+            else
+            {
+                _installingUpdate = false;
+                UpdateAboutButtonUi();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _downloadingUpdate = false;
+            _installingUpdate = false;
+            UpdateAboutButtonUi();
+        }
+        catch (InvalidDataException)
+        {
+            _downloadingUpdate = false;
+            _installingUpdate = false;
+            _updateErrorText = T("about.verifyFailed");
+            UpdateAboutButtonUi();
+        }
+        catch
+        {
+            _downloadingUpdate = false;
+            _installingUpdate = false;
+            _updateErrorText = T("about.downloadFailed");
+            UpdateAboutButtonUi();
+        }
+    }
+
+    private void UpdateCancelBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try { _updateCts?.Cancel(); } catch { }
+    }
+
+    private void UpdateGitHubBtn_Click(object sender, RoutedEventArgs e)
+    {
+        string url = !string.IsNullOrEmpty(_updateInfo?.Url)
+            ? _updateInfo.Url
+            : $"{UpdateChecker.RepoUrl}/releases/latest";
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
     }
 
     private void SettingsTabGeneral_Click(object sender, RoutedEventArgs e) => SetSettingsTab(SettingsTab.Settings);
@@ -1211,7 +1968,48 @@ public sealed partial class MainWindow : Window
     private void ClearPlaylistBtn_Click(object sender, RoutedEventArgs e) { _playlist.Clear(); ReturnToEmptyState(); }
     private void RepeatBtn_Click(object sender, RoutedEventArgs e) => CycleRepeatMode();
     private void ShuffleBtn_Click(object sender, RoutedEventArgs e) => ToggleShuffle();
-    private void ToggleDurBtn_Click(object sender, RoutedEventArgs e) => TogglePlaylistDurations();
+    private void SortBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_sortMenuOpen) CloseSortPopover();
+        else OpenSortPopover();
+    }
+    private void SortBtn_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _sortBtnHovered = true;
+        _sortMenuHideTimer.Stop();
+    }
+    private void SortBtn_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _sortBtnHovered = false;
+        if (_sortMenuOpen && !_sortPopoverHovered) _sortMenuHideTimer.Start();
+    }
+    private void SortPopover_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _sortPopoverHovered = true;
+        _sortMenuHideTimer.Stop();
+    }
+    private void SortPopover_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _sortPopoverHovered = false;
+        if (_sortMenuOpen && !_sortBtnHovered) _sortMenuHideTimer.Start();
+    }
+    private void SortOption_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string tag) return;
+        var mode = tag switch
+        {
+            "mtime" => PlaylistSortMode.Modified,
+            "duration" => PlaylistSortMode.Duration,
+            _ => PlaylistSortMode.Name
+        };
+        SetPlaylistSortMode(mode);
+    }
+    private void NowPlayingJumpBar_PointerEntered(object sender, PointerRoutedEventArgs e) =>
+        NowPlayingJumpBar.Background = BrushJumpHoverBg;
+    private void NowPlayingJumpBar_PointerExited(object sender, PointerRoutedEventArgs e) =>
+        NowPlayingJumpBar.Background = BrushJumpIdleBg;
+    private void NowPlayingJumpBar_Tapped(object sender, TappedRoutedEventArgs e) =>
+        JumpBackToPlayingDir();
     private void TimeText_Tapped(object sender, TappedRoutedEventArgs e)
     {
         _timeFormat = _timeFormat switch

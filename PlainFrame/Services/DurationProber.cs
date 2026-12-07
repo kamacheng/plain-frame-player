@@ -24,6 +24,12 @@ public static class DurationProber
         catch { }
     }
 
+    public static double TryGetCached(string filePath, long fileSize, long lastWriteUtcTicks)
+    {
+        string key = $"{filePath}|{fileSize}|{lastWriteUtcTicks}";
+        return Cache.TryGetValue(key, out double hit) ? hit : 0;
+    }
+
     public static double Probe(string filePath)
     {
         try

@@ -139,13 +139,14 @@ public sealed partial class MainWindow
             }
         }
 
-        // 2. Right Media Sidebar (slide + fade + smooth OSC re-centering, synced with Acrylic mask!)
+        // 2. Right Media Sidebar (slide + fade + smooth OSC & Home re-centering, synced with Acrylic mask!)
         if (_animSidebar.Step(now, InvSwFreq))
         {
             double t = _animSidebar.Current;
             SidebarPanel.Opacity = t;
             SidebarTranslate.X = (1.0 - t) * 28.0;
             UpdateAdaptiveOscLayout();
+            UpdateAdaptiveHomeCentering();
             needBackdropSync = true;
             if (!_animSidebar.Active && _animSidebar.Target <= 0.001)
             {

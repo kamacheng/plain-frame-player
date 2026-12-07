@@ -5,6 +5,7 @@ public enum TimeFormat { Time, Timecode, Frame }
 public enum RightPanelTab { Playlist, Tracks }
 public enum SettingsTab { Settings, Shortcuts, About }
 public enum OsdKind { Text, Boost, Frame }
+public enum PlaylistSortMode { Name, Modified, Duration }
 
 public sealed class TrackInfo
 {
@@ -59,7 +60,15 @@ public sealed class PlaylistItem
 {
     public string Path { get; init; } = "";
     public string Name { get; init; } = "";
+    public long ModifiedTicks { get; set; }
     public double Duration { get; set; }
+}
+
+public sealed class BrowseFolderItem
+{
+    public string Path { get; init; } = "";
+    public string Name { get; init; } = "";
+    public bool IsDrive { get; init; }
 }
 
 public sealed class OsdNotice
@@ -78,7 +87,12 @@ public sealed class OsdNotice
 public sealed class UpdateCheckResult
 {
     public string Status { get; init; } = "latest"; // latest | available | error
-    public string CurrentVersion { get; init; } = "0.2.0";
+    public string CurrentVersion { get; init; } = "0.3.0";
     public string? LatestVersion { get; init; }
     public string? Url { get; init; }
+    public string? SetupDownloadUrl { get; init; }
+    public long SetupFileSize { get; init; }
+    public string? SetupSha256 { get; init; }
 }
+
+public readonly record struct UpdateDownloadProgress(long BytesReceived, long TotalBytes, double BytesPerSecond);

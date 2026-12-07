@@ -13,9 +13,9 @@ A minimal monochrome frosted-glass local video player for Windows 11.
 ## Highlights
 
 - **Always-On Acrylic** — Real-time Windows 11 frosted glass over playing video, with adjustable transparency.
-- **Borderless Auto-Fit** — Matches video aspect ratio with zero black bars, auto-hiding chrome, and native full-canvas dragging.
+- **Borderless Auto-Fit** — Matches video aspect ratio with zero black bars, smooth aspect-locked resizing, and native full-canvas dragging.
 - **Native `libmpv` Playback** — Smooth scrubbing with hover previews, frame stepping, hold-to-boost speed, and clipboard screenshots.
-- **Built-In Sidebar** — Auto-queued folder playlist, audio/subtitle tracks, and timing/scale/position adjustments.
+- **Built-In Sidebar** — Folder browser & sortable playlist, audio/subtitle tracks, and timing/scale/position adjustments.
 - **Pure Local & Stateless** — Offline by default with zero playback history or resume tracking.
 
 ## Build from Source
