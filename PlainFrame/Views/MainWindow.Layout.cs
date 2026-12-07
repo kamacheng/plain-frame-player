@@ -235,6 +235,14 @@ public sealed partial class MainWindow
         }
     }
 
+    private bool CanFitHomeBesideSidebar()
+    {
+        double winW = RootGrid.ActualWidth;
+        if (winW < 100) return true;
+        double neededW = HomeLastDirBtn.Visibility == Visibility.Visible ? 380.0 : 240.0;
+        return (winW - SidebarPanel.Width) >= neededW;
+    }
+
     private void UpdateAdaptiveHomeCentering()
     {
         if (_hasMedia)
@@ -245,7 +253,7 @@ public sealed partial class MainWindow
         double winW = RootGrid.ActualWidth;
         if (winW < 100) return;
         double rightInset = _hideSidebarForResize ? 0.0 : _animSidebar.Current * SidebarPanel.Width;
-        double effectiveRight = (winW - rightInset >= 280) ? rightInset : 0.0;
+        double effectiveRight = CanFitHomeBesideSidebar() ? rightInset : 0.0;
         EmptyStatePanel.Margin = new Thickness(0, 0, effectiveRight, 0);
     }
 
@@ -357,8 +365,13 @@ public sealed partial class MainWindow
     {
         if (!_hasMedia)
         {
-            EmptyStatePanel.Opacity = Math.Clamp(1.0 - _animSettings.Current, 0.0, 1.0);
-            EmptyStatePanel.IsHitTestVisible = !_settingsOpen;
+            double homeOp = Math.Clamp(1.0 - _animSettings.Current, 0.0, 1.0);
+            bool narrowWithSidebar = !CanFitHomeBesideSidebar();
+            double sideFade = _hideSidebarForResize ? 1.0 : Math.Clamp(1.0 - _animSidebar.Current * 1.4, 0.0, 1.0);
+            EmptyStatePanel.Opacity = narrowWithSidebar ? homeOp * sideFade : homeOp;
+            EmptyStatePanel.IsHitTestVisible = !_settingsOpen && !(narrowWithSidebar && _rightOpen);
+            HomeSettingsBtn.Opacity = homeOp * sideFade;
+            HomeSettingsBtn.IsHitTestVisible = !_settingsOpen && !_rightOpen;
         }
 
         _underFloatingVisual ??= ElementCompositionPreview.GetElementVisual(UnderFloatingLayer);
@@ -556,6 +569,11 @@ public sealed partial class MainWindow
                     ElementToPhysicalRect(HomeLastDirBtn, 4) is { } lastDirRect)
                 {
                     holes.Add(lastDirRect);
+                }
+                if (HomeSettingsBtn.Visibility == Visibility.Visible &&
+                    ElementToPhysicalRect(HomeSettingsBtn, 4) is { } homeSetRect)
+                {
+                    holes.Add(homeSetRect);
                 }
             }
             if (_hasMedia && (_oscShown || _animOsc.Target > 0.5) && OscHost.Visibility == Visibility.Visible)
@@ -862,39 +880,94 @@ public sealed partial class MainWindow
             p.Maximize();
             _isMaximized = true;
         }
+        SyncWindowFrameTheme();
         UpdateCaptionIcons();
-        _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen);
+        _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
+        UpdateNativeTitleBarDragRegion();
+        SyncBackdropMasks(force: true);
     }
 
     private void ToggleFullscreen()
     {
+        long now = Environment.TickCount64;
+        if (now - _lastFullscreenToggleAt < 150) return;
+        _lastFullscreenToggleAt = now;
+
         CloseContextMenu();
         _thumbs.Hide();
-        _suppressRevealUntil = Environment.TickCount64 + 380;
+        _suppressRevealUntil = now + 380;
         _oscInZone = false;
         _titleInZone = false;
         _titleHovered = false;
         _titlePeeking = false;
 
+        // Cloak MainWindow across the presenter switch (VideoHostWindow stays visible underneath)
+        // so DWM never composites a transient system caption bar or min/max/close buttons.
+        Win32Native.SetCloaked(_mainHwnd, true);
+
         if (_isFullscreen)
         {
             _isFullscreen = false;
-            AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
-            if (AppWindow.Presenter is OverlappedPresenter p)
+            // Reuse the original pre-configured OverlappedPresenter (hasTitleBar already false)
+            // so Windows never flashes a default accent titlebar and subsequent fullscreen entries work cleanly.
+            var p = _overlappedPresenter ?? OverlappedPresenter.Create();
+            p.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
+            p.IsResizable = true;
+            p.IsMinimizable = true;
+            p.IsMaximizable = true;
+            p.IsAlwaysOnTop = _alwaysOnTop;
+            AppWindow.SetPresenter(p);
+
+            if (_preFsWasMaximized)
             {
-                p.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
-                p.IsResizable = true;
-                p.IsMinimizable = true;
-                p.IsMaximizable = true;
-                p.IsAlwaysOnTop = _alwaysOnTop;
+                if (_lastNormalBounds is { } nb) AppWindow.MoveAndResize(nb);
+                p.Maximize();
+                _isMaximized = true;
             }
+            else if (_preFsBounds is { } b)
+            {
+                AppWindow.MoveAndResize(b);
+                _isMaximized = false;
+            }
+            else if (_lastNormalBounds is { } nb2)
+            {
+                AppWindow.MoveAndResize(nb2);
+                _isMaximized = false;
+            }
+            else
+            {
+                _isMaximized = Win32Native.IsZoomed(_mainHwnd);
+            }
+
+            SyncWindowFrameTheme();
             _backdrop.ReapplyDwmTransparency();
             _videoHost.SyncToOverlay(_mainHwnd, forceSquareCorners: false, forceZOrder: true);
         }
         else
         {
             _isFullscreen = true;
-            AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+            _preFsWasMaximized = Win32Native.IsZoomed(_mainHwnd);
+            if (_preFsWasMaximized)
+            {
+                Win32Native.GetMonitorRects(_mainHwnd, out var curMon, out _);
+                if (AppWindow.Presenter is OverlappedPresenter curP)
+                {
+                    curP.Restore();
+                }
+                var pos = AppWindow.Position;
+                if (pos.X < curMon.Left || pos.X >= curMon.Right || pos.Y < curMon.Top || pos.Y >= curMon.Bottom)
+                {
+                    AppWindow.Move(new PointInt32(curMon.Left + 80, curMon.Top + 80));
+                }
+            }
+            else
+            {
+                _preFsBounds = new RectInt32(
+                    AppWindow.Position.X, AppWindow.Position.Y,
+                    AppWindow.Size.Width, AppWindow.Size.Height);
+            }
+            AppWindow.SetPresenter(FullScreenPresenter.Create());
+            SyncWindowFrameTheme();
             _backdrop.ReapplyDwmTransparency();
             _videoHost.SyncToOverlay(_mainHwnd, forceSquareCorners: true, forceZOrder: true);
             HideOsc(immediate: true);
@@ -902,8 +975,19 @@ public sealed partial class MainWindow
 
         UpdateTitleBarVisibility(immediate: true);
         UpdateCaptionIcons();
+        UpdateNativeTitleBarDragRegion();
         RefreshFullscreenCursorPolicy();
         SyncBackdropMasks(force: true);
+
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (_shutdownStarted) return;
+            SyncWindowFrameTheme();
+            _backdrop.ReapplyDwmTransparency();
+            Win32Native.SetCloaked(_mainHwnd, false);
+            _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
+            SyncBackdropMasks(force: true);
+        });
     }
 
     private void ToggleAlwaysOnTop()

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -35,9 +36,11 @@ public sealed partial class MainWindow : Window
     private const double SettingsMinW = 440;
     private const double SettingsMinH = 340;
 
-    private static readonly PropertyInfo? ProtectedCursorProp = typeof(UIElement).GetProperty(
-        "ProtectedCursor",
-        BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly PropertyInfo? ProtectedCursorProp = GetProtectedCursorProperty();
+
+    [DynamicDependency(DynamicallyAccessedMemberTypes.NonPublicProperties, typeof(UIElement))]
+    private static PropertyInfo? GetProtectedCursorProperty() =>
+        typeof(UIElement).GetProperty("ProtectedCursor", BindingFlags.Instance | BindingFlags.NonPublic);
 
     private static readonly SolidColorBrush BrushTransparent = new(Colors.Transparent);
     private static readonly SolidColorBrush BrushChoiceActiveBg = new(Color.FromArgb(42, 255, 255, 255));
@@ -133,6 +136,10 @@ public sealed partial class MainWindow : Window
     private bool _isFullscreen;
     private bool _isMaximized;
     private bool _alwaysOnTop;
+    private bool _preFsWasMaximized;
+    private RectInt32? _preFsBounds;
+    private OverlappedPresenter? _overlappedPresenter;
+    private long _lastFullscreenToggleAt;
     private RectInt32? _lastNormalBounds;
     private TimeFormat _timeFormat = TimeFormat.Time;
 
@@ -214,16 +221,17 @@ public sealed partial class MainWindow : Window
 
         if (AppWindow.Presenter is OverlappedPresenter p)
         {
+            _overlappedPresenter = p;
             p.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
             p.IsResizable = true;
             p.IsMinimizable = true;
             p.IsMaximizable = true;
         }
 
-        // Option 1: Match DWM shadow intensity to Windows' actual Light/Dark desktop theme
-        // (prevents WinUI 3 RequestedTheme="Dark" from forcing heavy Dark-Mode shadows onto Light desktops)
-        // while keeping a crisp neutral 1px border that blocks purple accent bleed.
-        Win32Native.SetCornerPreference(_mainHwnd, Win32Native.DWMWCP_ROUND);
+        // Match DWM shadow intensity to Windows' actual Light/Dark desktop theme while keeping a
+        // crisp neutral 1px border (and disable Win11's 200ms DWM maximize/restore morph animation
+        // so MainWindow's titlebar/border stay in 0ms lockstep with VideoHostWindow).
+        Win32Native.DisableTransitions(_mainHwnd);
         SyncWindowFrameTheme(refreshSystemTheme: true);
 
         int w = Math.Max(WinMinW, _store.Window.Width);
@@ -453,8 +461,14 @@ public sealed partial class MainWindow : Window
     private void SyncWindowFrameTheme(bool refreshSystemTheme)
     {
         if (refreshSystemTheme) _systemDarkMode = Win32Native.IsSystemDarkMode();
-        Win32Native.SetDarkMode(_mainHwnd, _systemDarkMode);
-        Win32Native.SetBorderColor(_mainHwnd, 0x004A4646);
+        Win32Native.SetDarkMode(_mainHwnd, _isFullscreen || _systemDarkMode);
+        // Override Windows accent-colored titlebar (e.g. purple) to dark obsidian so DWM can never
+        // flash a system accent caption strip during presenter or activation transitions.
+        Win32Native.SetCaptionColor(_mainHwnd, 0x00121212);
+        bool borderless = _isFullscreen || Win32Native.IsZoomed(_mainHwnd);
+        Win32Native.SetCornerPreference(_mainHwnd, borderless ? Win32Native.DWMWCP_DONOTROUND : Win32Native.DWMWCP_ROUND);
+        if (borderless) Win32Native.SetNoBorder(_mainHwnd);
+        else Win32Native.SetBorderColor(_mainHwnd, 0x004A4646);
     }
 
     private void ApplyAspectLockedSizing(IntPtr hWnd, int edge, IntPtr lParam, double ar)
@@ -597,7 +611,9 @@ public sealed partial class MainWindow : Window
             if (_isMaximized != zoomed && !_isFullscreen)
             {
                 _isMaximized = zoomed;
+                SyncWindowFrameTheme();
                 UpdateCaptionIcons();
+                _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen);
             }
             if (!_isFullscreen && !_isMaximized && !Win32Native.IsIconic(_mainHwnd))
             {
@@ -724,6 +740,7 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(PrevBtn, T("osc.prev"));
         ToolTipService.SetToolTip(NextBtn, T("osc.next"));
         ToolTipService.SetToolTip(OscSettingsBtn, T("osc.settings"));
+        ToolTipService.SetToolTip(HomeSettingsBtn, T("osc.settings"));
         ToolTipService.SetToolTip(OscPanelBtn, T("osc.panel"));
         ToolTipService.SetToolTip(CurTimeText, T("osc.timeFormat"));
         ToolTipService.SetToolTip(DurTimeText, T("osc.timeFormat"));

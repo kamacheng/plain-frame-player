@@ -62,9 +62,60 @@ foreach ($rel in $RequiredFiles) {
     }
 }
 
-# 2. Trim debug symbols & unused satellite locale folders (keep en-US & zh-CN)
-Write-Host '-> Trimming symbols & extra locale folders...'
+# 2. Trim debug symbols, unused WinAppSDK optional subsystems (AI/ML/Widgets/WebView2/Notifications), & extra locales
+Write-Host '-> Trimming symbols, unused WinAppSDK subsystems & extra locale folders...'
 Get-ChildItem -Path $PublishDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
+
+$UnusedNativePatterns = @(
+    # WinAppSDK 1.8 AI / ML / NPU / Workloads / Vision / SemanticSearch (unused by Plain Frame)
+    'DirectML.dll', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll',
+    'Microsoft.ML.OnnxRuntime.dll', 'NPUDetect.dll',
+    'Microsoft.Windows.AI.*', 'Microsoft.Windows.Workloads.*', 'Microsoft.Windows.Private.Workloads.*',
+    'workloads*.json', 'Microsoft.Windows.Vision*', 'Microsoft.Windows.Internal.Vision*',
+    'Microsoft.Windows.SemanticSearch*',
+    # WinAppSDK Widgets / WebView2 / Notifications / OAuth / Media.Capture / Graphics.Imaging (unused)
+    'Microsoft.Windows.Widgets.*', 'Microsoft.Web.WebView2.*', 'WebView2Loader.dll',
+    'Microsoft.Windows.AppNotifications*', 'Microsoft.Windows.PushNotifications*',
+    'Microsoft.Windows.BadgeNotifications*', 'PushNotificationsLongRunningTask.ProxyStub.dll',
+    'Microsoft.Security.Authentication.OAuth.*', 'Microsoft.Windows.Media.Capture.*',
+    'Microsoft.Graphics.Imaging*', 'Microsoft.Graphics.Internal.Imaging*',
+    # Release-unused .NET crash/debug diagnostics
+    'Microsoft.DiaSymReader.Native.amd64.dll', 'mscordaccore*.dll', 'mscordbi.dll',
+    'createdump.exe', 'dbgshim.dll'
+)
+foreach ($pattern in $UnusedNativePatterns) {
+    Get-ChildItem -Path $PublishDir -Filter $pattern -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+# Sync PlainFrame.deps.json so hostpolicy never checks for pruned native/diagnostic files
+$DepsJsonPath = Join-Path $PublishDir 'PlainFrame.deps.json'
+if (Test-Path $DepsJsonPath) {
+    $deps = Get-Content -Path $DepsJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($targetProp in $deps.targets.PSObject.Properties) {
+        foreach ($pkgProp in $targetProp.Value.PSObject.Properties) {
+            foreach ($sec in @('runtime', 'native', 'resources')) {
+                $secProp = $pkgProp.Value.PSObject.Properties[$sec]
+                if ($null -eq $secProp -or $null -eq $secProp.Value) { continue }
+                $toRemove = @()
+                foreach ($entry in $secProp.Value.PSObject.Properties) {
+                    $relPath = $entry.Name -replace '/', '\'
+                    $baseName = [IO.Path]::GetFileName($relPath)
+                    $existsRel = Test-Path (Join-Path $PublishDir $relPath)
+                    $existsFlat = Test-Path (Join-Path $PublishDir $baseName)
+                    if (-not $existsRel -and -not $existsFlat) {
+                        $toRemove += $entry.Name
+                    }
+                }
+                foreach ($k in $toRemove) {
+                    $secProp.Value.PSObject.Properties.Remove($k)
+                }
+            }
+        }
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($DepsJsonPath, ($deps | ConvertTo-Json -Depth 32), $utf8NoBom)
+}
 
 # Include project license & third-party attribution notices inside app/ (keeps root cleanly 2 items)
 foreach ($notice in @('LICENSE', 'THIRD-PARTY-NOTICES.md')) {

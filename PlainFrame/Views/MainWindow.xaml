@@ -220,6 +220,34 @@
                 </StackPanel>
             </StackPanel>
 
+            <!-- 2b. Subtle Bottom-Right Settings Entry on Start Page -->
+            <Button
+                x:Name="HomeSettingsBtn"
+                Click="OscSettingsBtn_Click"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,0,16,14"
+                Width="34"
+                Height="34"
+                Padding="0"
+                CornerRadius="8"
+                Background="Transparent"
+                BorderThickness="0"
+                RenderTransformOrigin="0.5,0.5"
+                PointerPressed="MicroBtn_PointerPressed"
+                PointerReleased="MicroBtn_PointerReleased"
+                PointerExited="MicroBtn_PointerReleased"
+                ToolTipService.ToolTip="设置">
+                <Button.RenderTransform>
+                    <ScaleTransform />
+                </Button.RenderTransform>
+                <Viewbox Width="16" Height="16">
+                    <Canvas Width="24" Height="24">
+                        <Path Fill="#8CFFFFFF" Data="M19.14,12.94 C19.18,12.64 19.2,12.33 19.2,12 C19.2,11.68 19.18,11.36 19.13,11.06 L21.16,9.48 C21.34,9.34 21.39,9.07 21.28,8.87 L19.36,5.55 C19.24,5.33 18.99,5.26 18.77,5.33 L16.38,6.29 C15.88,5.91 15.35,5.59 14.76,5.35 L14.4,2.81 C14.36,2.57 14.16,2.4 13.9,2.4 H10.06 C9.82,2.4 9.62,2.57 9.58,2.81 L9.22,5.35 C8.63,5.59 8.09,5.92 7.6,6.29 L5.21,5.33 C4.99,5.25 4.74,5.33 4.62,5.55 L2.7,8.87 C2.58,9.08 2.63,9.34 2.82,9.48 L4.85,11.06 C4.8,11.36 4.76,11.69 4.76,12 C4.76,12.31 4.78,12.64 4.83,12.94 L2.8,14.52 C2.62,14.66 2.57,14.93 2.68,15.13 L4.6,18.45 C4.72,18.67 4.97,18.74 5.19,18.67 L7.58,17.71 C8.08,18.09 8.61,18.41 9.2,18.65 L9.56,21.19 C9.61,21.43 9.8,21.6 10.04,21.6 H13.88 C14.12,21.6 14.32,21.43 14.35,21.19 L14.71,18.65 C15.3,18.41 15.84,18.09 16.33,17.71 L18.72,18.67 C18.94,18.75 19.19,18.67 19.31,18.45 L21.23,15.13 C21.35,14.92 21.3,14.66 21.11,14.52 Z M12,15.6 C10.02,15.6 8.4,13.98 8.4,12 C8.4,10.02 10.02,8.4 12,8.4 C13.98,8.4 15.6,10.02 15.6,12 C15.6,13.98 13.98,15.6 12,15.6 Z" />
+                    </Canvas>
+                </Viewbox>
+            </Button>
+
             <!-- 3. Floating Bottom Acrylic OSC Capsule (synced 120fps fade + rise with MaskedAcrylicBackdrop) -->
             <Grid
                 x:Name="OscHost"

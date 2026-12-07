@@ -86,6 +86,8 @@ public static class Win32Native
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_BORDER_COLOR = 34;
+    public const int DWMWA_CAPTION_COLOR = 35;
+    public const int DWMWA_TEXT_COLOR = 36;
     public const uint DWMNCRP_DISABLED = 1;
     public const uint DWMWCP_DONOTROUND = 1;
     public const uint DWMWCP_ROUND = 2;
@@ -390,6 +392,13 @@ public static class Win32Native
     {
         if (hwnd == IntPtr.Zero) return;
         DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref bgrColor, 4);
+    }
+
+    public static void SetCaptionColor(IntPtr hwnd, uint bgrColor)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref bgrColor, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref bgrColor, 4);
     }
 
     public static void SetDarkMode(IntPtr hwnd, bool dark)

@@ -32,20 +32,22 @@ public sealed class StoredData
     public WindowMemory Window { get; set; } = new();
 }
 
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true,
+    WriteIndented = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(StoredData))]
+internal sealed partial class AppSettingsJsonContext : JsonSerializerContext
+{
+}
+
 /// <summary>
 /// Pure local & stateless by design: persists only preferences and window geometry/volume/repeat/sidebar width.
 /// NEVER records playback history or resume positions.
 /// </summary>
 public sealed class SettingsStore
 {
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-        WriteIndented = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
     private readonly string _filePath;
     private StoredData _data;
 
@@ -97,7 +99,7 @@ public sealed class SettingsStore
         {
             string? dir = Path.GetDirectoryName(_filePath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(_filePath, JsonSerializer.Serialize(_data, JsonOpts));
+            File.WriteAllText(_filePath, JsonSerializer.Serialize(_data, AppSettingsJsonContext.Default.StoredData));
         }
         catch { /* ignore transient I/O errors */ }
     }
@@ -109,7 +111,7 @@ public sealed class SettingsStore
             if (File.Exists(_filePath))
             {
                 string json = File.ReadAllText(_filePath);
-                var parsed = JsonSerializer.Deserialize<StoredData>(json, JsonOpts);
+                var parsed = JsonSerializer.Deserialize(json, AppSettingsJsonContext.Default.StoredData);
                 if (parsed is not null)
                 {
                     parsed.Settings ??= new UserSettings();

@@ -1,22 +1,29 @@
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.ComTypes;
+using System.Runtime.InteropServices.Marshalling;
 
 namespace PlainFrame.Interop;
 
 /// <summary>
-/// Native OLE IDropTarget registered directly on the top-level Win32 HWND.
+/// Trim-safe &amp; AOT-safe native OLE IDropTarget registered directly on the top-level Win32 HWND
+/// using .NET source-generated COM ([GeneratedComInterface] / [GeneratedComClass]).
 /// Enables drag-and-drop across 100% of the window (Home background, TitleBar,
 /// and playing video canvas) even while full-canvas native Win11 DWM dragging
 /// (NonClientRegionKind.Caption) is active.
 /// </summary>
-public sealed class NativeDropTarget : NativeDropTarget.IOleDropTarget, IDisposable
+[GeneratedComClass]
+public sealed unsafe partial class NativeDropTarget : NativeDropTarget.IOleDropTarget, IDisposable
 {
     private const uint DROPEFFECT_NONE = 0;
     private const uint DROPEFFECT_COPY = 1;
     private const uint DROPEFFECT_MOVE = 2;
     private const uint DROPEFFECT_LINK = 4;
-    private const short CF_HDROP = 15;
+    private const ushort CF_HDROP = 15;
+    private const uint DVASPECT_CONTENT = 1;
+    private const uint TYMED_HGLOBAL = 1;
     private const int DRAGDROP_E_ALREADYREGISTERED = unchecked((int)0x80040101);
+
+    private static readonly Guid IidIDropTarget = new("00000122-0000-0000-C000-000000000046");
+    private static readonly StrategyBasedComWrappers ComWrappersImpl = new();
 
     private readonly Action<bool, int, int> _onDragStateChanged;
     private readonly Action<string[], int, int> _onDropFiles;
@@ -37,14 +44,32 @@ public sealed class NativeDropTarget : NativeDropTarget.IOleDropTarget, IDisposa
 
         // Ensure OLE is initialized on the STA UI thread before RegisterDragDrop
         _ = OleInitialize(IntPtr.Zero);
-        int hr = RegisterDragDrop(hwnd, this);
-        if (hr == DRAGDROP_E_ALREADYREGISTERED)
+        IntPtr unkPtr = ComWrappersImpl.GetOrCreateComInterfaceForObject(this, CreateComInterfaceFlags.None);
+        try
         {
-            _ = RevokeDragDrop(hwnd);
-            hr = RegisterDragDrop(hwnd, this);
+            Guid iid = IidIDropTarget;
+            if (Marshal.QueryInterface(unkPtr, in iid, out IntPtr dropTargetPtr) != 0 || dropTargetPtr == IntPtr.Zero)
+                return false;
+            try
+            {
+                int hr = RegisterDragDrop(hwnd, dropTargetPtr);
+                if (hr == DRAGDROP_E_ALREADYREGISTERED)
+                {
+                    _ = RevokeDragDrop(hwnd);
+                    hr = RegisterDragDrop(hwnd, dropTargetPtr);
+                }
+                _registered = hr == 0;
+                return _registered;
+            }
+            finally
+            {
+                Marshal.Release(dropTargetPtr);
+            }
         }
-        _registered = hr == 0;
-        return _registered;
+        finally
+        {
+            Marshal.Release(unkPtr);
+        }
     }
 
     public void Dispose()
@@ -69,18 +94,21 @@ public sealed class NativeDropTarget : NativeDropTarget.IOleDropTarget, IDisposa
     {
         cfFormat = CF_HDROP,
         ptd = IntPtr.Zero,
-        dwAspect = DVASPECT.DVASPECT_CONTENT,
+        dwAspect = DVASPECT_CONTENT,
         lindex = -1,
-        tymed = TYMED.TYMED_HGLOBAL
+        tymed = TYMED_HGLOBAL
     };
 
-    private static bool ContainsHDrop(IDataObject? dataObj)
+    private static bool ContainsHDrop(IntPtr pDataObj)
     {
-        if (dataObj is null) return false;
+        if (pDataObj == IntPtr.Zero) return false;
         try
         {
             var fmt = CreateHDropFormat();
-            return dataObj.QueryGetData(ref fmt) == 0;
+            // IDataObject::QueryGetData = vtable slot 5 (0:QI, 1:AddRef, 2:Release, 3:GetData, 4:GetDataHere, 5:QueryGetData)
+            void** vtbl = *(void***)pDataObj;
+            var queryGetData = (delegate* unmanaged[Stdcall]<IntPtr, FORMATETC*, int>)vtbl[5];
+            return queryGetData(pDataObj, &fmt) == 0;
         }
         catch
         {
@@ -88,13 +116,17 @@ public sealed class NativeDropTarget : NativeDropTarget.IOleDropTarget, IDisposa
         }
     }
 
-    private static string[] ExtractFiles(IDataObject? dataObj)
+    private static string[] ExtractFiles(IntPtr pDataObj)
     {
-        if (dataObj is null) return [];
+        if (pDataObj == IntPtr.Zero) return [];
         try
         {
             var fmt = CreateHDropFormat();
-            dataObj.GetData(ref fmt, out STGMEDIUM medium);
+            STGMEDIUM medium = default;
+            // IDataObject::GetData = vtable slot 3
+            void** vtbl = *(void***)pDataObj;
+            var getData = (delegate* unmanaged[Stdcall]<IntPtr, FORMATETC*, STGMEDIUM*, int>)vtbl[3];
+            if (getData(pDataObj, &fmt, &medium) != 0) return [];
             try
             {
                 if (medium.unionmember == IntPtr.Zero) return [];
@@ -123,7 +155,7 @@ public sealed class NativeDropTarget : NativeDropTarget.IOleDropTarget, IDisposa
         }
     }
 
-    int IOleDropTarget.DragEnter(IDataObject pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect)
+    int IOleDropTarget.DragEnter(IntPtr pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect)
     {
         _hasFiles = ContainsHDrop(pDataObj);
         pdwEffect = _hasFiles ? ChooseEffect(pdwEffect) : DROPEFFECT_NONE;
@@ -146,7 +178,7 @@ public sealed class NativeDropTarget : NativeDropTarget.IOleDropTarget, IDisposa
         return 0;
     }
 
-    int IOleDropTarget.Drop(IDataObject pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect)
+    int IOleDropTarget.Drop(IntPtr pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect)
     {
         bool had = _hasFiles;
         _hasFiles = false;
@@ -172,42 +204,46 @@ public sealed class NativeDropTarget : NativeDropTarget.IOleDropTarget, IDisposa
         public int Y;
     }
 
-    [ComImport]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FORMATETC
+    {
+        public ushort cfFormat;
+        public IntPtr ptd;
+        public uint dwAspect;
+        public int lindex;
+        public uint tymed;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STGMEDIUM
+    {
+        public uint tymed;
+        public IntPtr unionmember;
+        public IntPtr pUnkForRelease;
+    }
+
+    [GeneratedComInterface]
     [Guid("00000122-0000-0000-C000-000000000046")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    public interface IOleDropTarget
+    public partial interface IOleDropTarget
     {
         [PreserveSig]
-        int DragEnter(
-            [In, MarshalAs(UnmanagedType.Interface)] IDataObject pDataObj,
-            [In] uint grfKeyState,
-            [In] POINTL pt,
-            [In, Out] ref uint pdwEffect);
+        int DragEnter(IntPtr pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect);
 
         [PreserveSig]
-        int DragOver(
-            [In] uint grfKeyState,
-            [In] POINTL pt,
-            [In, Out] ref uint pdwEffect);
+        int DragOver(uint grfKeyState, POINTL pt, ref uint pdwEffect);
 
         [PreserveSig]
         int DragLeave();
 
         [PreserveSig]
-        int Drop(
-            [In, MarshalAs(UnmanagedType.Interface)] IDataObject pDataObj,
-            [In] uint grfKeyState,
-            [In] POINTL pt,
-            [In, Out] ref uint pdwEffect);
+        int Drop(IntPtr pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect);
     }
 
     [DllImport("ole32.dll")]
     private static extern int OleInitialize(IntPtr pvReserved);
 
     [DllImport("ole32.dll")]
-    private static extern int RegisterDragDrop(
-        IntPtr hwnd,
-        [MarshalAs(UnmanagedType.Interface)] IOleDropTarget pDropTarget);
+    private static extern int RegisterDragDrop(IntPtr hwnd, IntPtr pDropTarget);
 
     [DllImport("ole32.dll")]
     private static extern int RevokeDragDrop(IntPtr hwnd);

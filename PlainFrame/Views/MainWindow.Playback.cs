@@ -921,6 +921,8 @@ public sealed partial class MainWindow
 
         EmptyStatePanel.Opacity = 0;
         EmptyStatePanel.Visibility = Visibility.Collapsed;
+        HomeSettingsBtn.Opacity = 0;
+        HomeSettingsBtn.Visibility = Visibility.Collapsed;
         TitleText.Text = item.Name;
         _backdrop.SetHomeVisible(false);
         _backdrop.ReapplyDwmTransparency();
@@ -988,6 +990,9 @@ public sealed partial class MainWindow
         EmptyStatePanel.Visibility = Visibility.Visible;
         EmptyStatePanel.Opacity = Math.Clamp(1.0 - _animSettings.Current, 0.0, 1.0);
         EmptyStatePanel.IsHitTestVisible = !_settingsOpen;
+        HomeSettingsBtn.Visibility = Visibility.Visible;
+        HomeSettingsBtn.Opacity = Math.Clamp(1.0 - _animSettings.Current, 0.0, 1.0);
+        HomeSettingsBtn.IsHitTestVisible = !_settingsOpen && !_rightOpen;
         UpdateHomeLastDirUi();
         UpdateAdaptiveHomeCentering();
         UpdateTitleBarVisibility(immediate: true);
