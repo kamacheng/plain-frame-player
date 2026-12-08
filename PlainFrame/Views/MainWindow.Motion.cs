@@ -270,7 +270,7 @@ public sealed partial class MainWindow
 
         if (needBackdropSync)
         {
-            SyncBackdropMasks(force: true);
+            SyncBackdropMasks(force: false);
         }
 
         if (!HasActiveAnimation())

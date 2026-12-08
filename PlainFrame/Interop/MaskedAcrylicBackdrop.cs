@@ -59,6 +59,9 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
     private float _winW = 1120f;
     private float _winH = 660f;
     private float _scale = 1f;
+    private float _lastPhysW = -1f;
+    private float _lastPhysH = -1f;
+    private float _lastAppliedScale = -1f;
     private bool _homeVisible = true;
     private (bool vis, double x, double y, double w, double h, float opacity) _oscRect;
     private (bool vis, double x, double y, double w, double h, float opacity) _sidebarRect;
@@ -74,6 +77,18 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
         _hwnd = WindowNative.GetWindowHandle(window);
         _dispatcher = window.DispatcherQueue;
         _frostStrength = frostStrength;
+
+        if (_hwnd != IntPtr.Zero)
+        {
+            uint dpi = Win32Native.GetDpiForWindow(_hwnd);
+            if (dpi > 0) _scale = Math.Clamp(dpi / 96f, 1f, 4f);
+            if (Win32Native.GetClientRect(_hwnd, out var cr) &&
+                cr.Right - cr.Left > 0 && cr.Bottom - cr.Top > 0)
+            {
+                _winW = (cr.Right - cr.Left) / _scale;
+                _winH = (cr.Bottom - cr.Top) / _scale;
+            }
+        }
 
         ReapplyDwmTransparency();
         window.SystemBackdrop = this;
@@ -206,6 +221,9 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
 
             float pw = MathF.Max(1f, MathF.Round(_winW * _scale));
             float ph = MathF.Max(1f, MathF.Round(_winH * _scale));
+            _lastPhysW = pw;
+            _lastPhysH = ph;
+            _lastAppliedScale = _scale;
 
             _maskRoot = _compositor.CreateContainerVisual();
             _maskRoot.Size = new Vector2(pw, ph);
@@ -229,11 +247,14 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
             _maskSurface.SourceVisual = _maskRoot;
             _maskSurface.SourceSize = new Vector2(pw, ph);
 
+            // WinUI 3's Window.SystemBackdrop target visual renders in 1:1 physical client pixels
+            // (no implicit DPI scale transform). Because _maskRoot and every mask visual are already
+            // sized in physical pixels (dip * _scale), keep _maskSurfaceBrush.Scale at identity (1, 1).
             _maskSurfaceBrush = _compositor.CreateSurfaceBrush(_maskSurface);
             _maskSurfaceBrush.Stretch = Wuc.CompositionStretch.None;
             _maskSurfaceBrush.HorizontalAlignmentRatio = 0f;
             _maskSurfaceBrush.VerticalAlignmentRatio = 0f;
-            _maskSurfaceBrush.Scale = new Vector2(1f / _scale, 1f / _scale);
+            _maskSurfaceBrush.BitmapInterpolationMode = Wuc.CompositionBitmapInterpolationMode.Linear;
 
             _maskBrush = _compositor.CreateMaskBrush();
             _maskBrush.Source = acrylicBrush;
@@ -324,14 +345,32 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
         _maskSizeDirty = false;
         float pw = MathF.Max(1f, MathF.Round(_winW * _scale));
         float ph = MathF.Max(1f, MathF.Round(_winH * _scale));
+        bool sizeChanged = MathF.Abs(pw - _lastPhysW) > 0.5f || MathF.Abs(ph - _lastPhysH) > 0.5f;
+        bool scaleChanged = MathF.Abs(_scale - _lastAppliedScale) > 0.001f;
+        if (!sizeChanged && !scaleChanged) return;
 
-        if (_maskRoot is not null) _maskRoot.Size = new Vector2(pw, ph);
-        if (_homeMask is not null) _homeMask.Size = new Vector2(pw, ph);
-        if (_maskSurface is not null) _maskSurface.SourceSize = new Vector2(pw, ph);
-        if (_maskSurfaceBrush is not null) _maskSurfaceBrush.Scale = new Vector2(1f / _scale, 1f / _scale);
-        if (_oscGeom is not null) _oscGeom.CornerRadius = new Vector2(12f * _scale, 12f * _scale);
-        if (_settingsGeom is not null) _settingsGeom.CornerRadius = new Vector2(10f * _scale, 10f * _scale);
-        if (_menuGeom is not null) _menuGeom.CornerRadius = new Vector2(10f * _scale, 10f * _scale);
+        _lastPhysW = pw;
+        _lastPhysH = ph;
+        _lastAppliedScale = _scale;
+
+        if (sizeChanged)
+        {
+            if (_maskRoot is not null) _maskRoot.Size = new Vector2(pw, ph);
+            if (_homeMask is not null) _homeMask.Size = new Vector2(pw, ph);
+            if (_maskSurface is not null) _maskSurface.SourceSize = new Vector2(pw, ph);
+        }
+
+        if (scaleChanged)
+        {
+            if (_oscGeom is not null) _oscGeom.CornerRadius = new Vector2(12f * _scale, 12f * _scale);
+            if (_settingsGeom is not null) _settingsGeom.CornerRadius = new Vector2(10f * _scale, 10f * _scale);
+            if (_menuGeom is not null) _menuGeom.CornerRadius = new Vector2(10f * _scale, 10f * _scale);
+
+            SetOscRect(_oscRect.vis, _oscRect.x, _oscRect.y, _oscRect.w, _oscRect.h, _oscRect.opacity);
+            SetSidebarRect(_sidebarRect.vis, _sidebarRect.x, _sidebarRect.y, _sidebarRect.w, _sidebarRect.h, _sidebarRect.opacity);
+            SetSettingsRect(_settingsRect.vis, _settingsRect.x, _settingsRect.y, _settingsRect.w, _settingsRect.h, _settingsRect.opacity);
+            SetMenuRect(_menuRect.vis, _menuRect.x, _menuRect.y, _menuRect.w, _menuRect.h, _menuRect.opacity);
+        }
     }
 
     public void SetHomeVisible(bool visible)
@@ -364,8 +403,12 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
         if (show)
         {
             _sidebarMask.Opacity = Math.Clamp(opacity, 0f, 1f);
-            _sidebarMask.Offset = new Vector3((float)(x * _scale), (float)(y * _scale), 0f);
-            _sidebarMask.Size = new Vector2((float)(w * _scale), (float)(h * _scale));
+            float sx = (float)(x * _scale);
+            float sy = (float)(y * _scale);
+            float sw = MathF.Round((float)(w * _scale));
+            float sh = MathF.Round((float)(h * _scale));
+            _sidebarMask.Offset = new Vector3(sx, sy, 0f);
+            _sidebarMask.Size = new Vector2(sw, sh);
         }
     }
 
@@ -394,10 +437,10 @@ public sealed class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.SystemBackdr
             vis.Opacity = Math.Clamp(opacity, 0f, 1f);
             float px = (float)(x * _scale);
             float py = (float)(y * _scale);
-            float pw = (float)(w * _scale);
-            float ph = (float)(h * _scale);
+            float pw = MathF.Round((float)(w * _scale));
+            float ph = MathF.Round((float)(h * _scale));
             vis.Offset = new Vector3(px, py, 0f);
-            vis.Size = new Vector2(MathF.Ceiling(pw) + 1f, MathF.Ceiling(ph) + 1f);
+            vis.Size = new Vector2(pw + 1f, ph + 1f);
             geom.Size = new Vector2(pw, ph);
         }
     }

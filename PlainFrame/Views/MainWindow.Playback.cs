@@ -1680,7 +1680,7 @@ public sealed partial class MainWindow
         return Math.Clamp(x / w, 0, 1) * _duration;
     }
 
-    private void SeekWrap_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTimeDisplay();
+    private void SeekWrap_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTimeDisplay(force: true);
 
     private void SeekWrap_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
@@ -1744,7 +1744,7 @@ public sealed partial class MainWindow
 
         if (_duration <= 0 || !_hasMedia) return;
         double hoverT = SeekTimeAt(pt.Position.X);
-        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        double scale = GetEffectiveDpiScale();
         var rootPt = SeekWrap.TransformToVisual(RootGrid).TransformPoint(new Point(pt.Position.X, 0));
         var oscPt = OscCapsule.TransformToVisual(RootGrid).TransformPoint(new Point(0, 0));
 
@@ -1842,8 +1842,13 @@ public sealed partial class MainWindow
     // Time Formatting & OSD Rendering
     // =========================================================================
 
-    private void UpdateTimeDisplay()
+    private double _lastSeekFillW = -1;
+    private double _lastSeekThumbX = -1;
+
+    private void UpdateTimeDisplay(bool force = false)
     {
+        if (!force && OscHost.Visibility != Visibility.Visible) return;
+
         double dur = Math.Max(0, _duration);
         double livePos = dur > 0 ? Math.Clamp(_timePos, 0, dur) : Math.Max(0, _timePos);
         double disp = _scrubPos ?? livePos;
@@ -1853,26 +1858,46 @@ public sealed partial class MainWindow
             : _frameNumber > 0 ? _frameNumber : _fps > 0 ? (long)Math.Floor(livePos * _fps) : 0;
         long totalFrames = _frameCount > 0 ? _frameCount : _fps > 0 && dur > 0 ? (long)Math.Floor(dur * _fps) : 0;
 
-        CurTimeText.Text = _timeFormat switch
+        string curStr = _timeFormat switch
         {
             TimeFormat.Timecode => FormatTimecode(curFrame, _fps),
             TimeFormat.Frame => curFrame.ToString(CultureInfo.InvariantCulture),
             _ => FormatClock(disp)
         };
-        DurTimeText.Text = _timeFormat switch
+        if (!string.Equals(CurTimeText.Text, curStr, StringComparison.Ordinal))
+        {
+            CurTimeText.Text = curStr;
+        }
+
+        string durStr = _timeFormat switch
         {
             TimeFormat.Timecode => FormatTimecode(totalFrames, _fps),
             TimeFormat.Frame => totalFrames.ToString(CultureInfo.InvariantCulture),
             _ => FormatClock(dur)
         };
+        if (!string.Equals(DurTimeText.Text, durStr, StringComparison.Ordinal))
+        {
+            DurTimeText.Text = durStr;
+        }
 
         double w = SeekWrap.ActualWidth;
         if (w > 0)
         {
+            double scale = GetEffectiveDpiScale();
+            double step = 0.5 / scale;
             double frac = dur > 0 ? Math.Clamp(disp / dur, 0, 1) : 0;
-            double fillW = w * frac;
-            SeekFill.Width = fillW;
-            SeekThumb.Margin = new Thickness(Math.Clamp(fillW - 5.5, 0, Math.Max(0, w - 11)), 0, 0, 0);
+            double fillW = Math.Round(w * frac * scale) / scale;
+            if (force || Math.Abs(fillW - _lastSeekFillW) >= step)
+            {
+                _lastSeekFillW = fillW;
+                SeekFill.Width = fillW;
+            }
+            double thumbX = Math.Round(Math.Clamp(fillW - 5.5, 0, Math.Max(0, w - 11)) * scale) / scale;
+            if (force || Math.Abs(thumbX - _lastSeekThumbX) >= step)
+            {
+                _lastSeekThumbX = thumbX;
+                SeekThumb.Margin = new Thickness(thumbX, 0, 0, 0);
+            }
         }
     }
 

@@ -299,8 +299,8 @@ public sealed partial class MainWindow : Window
             bool restoreTitle = _hideTitleForResize;
             _hideSidebarForResize = false;
             _hideTitleForResize = false;
-            _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: false);
             _videoHost.SetLiveResizing(false);
+            _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: false);
             DispatcherQueue.TryEnqueue(() =>
             {
                 UpdateAdaptiveSidebarWidth();
@@ -443,6 +443,22 @@ public sealed partial class MainWindow : Window
                 break;
             case Win32Native.WM_DISPLAYCHANGE:
                 _videoHost.RefreshVirtualScreenBounds(hWnd, _isFullscreen);
+                break;
+            case Win32Native.WM_DPICHANGED:
+                _backdrop.ReapplyDwmTransparency();
+                SyncWindowFrameTheme(refreshSystemTheme: false);
+                _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: true);
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_shutdownStarted) return;
+                    UpdateAdaptiveSidebarWidth();
+                    UpdateAdaptiveOscLayout();
+                    UpdateAdaptiveHomeCentering();
+                    ClampSettingsCardIntoView();
+                    UpdateNativeTitleBarDragRegion();
+                    _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
+                    SyncBackdropMasks(force: true);
+                });
                 break;
             case Win32Native.WM_ACTIVATE:
                 _backdrop.ReapplyDwmTransparency();

@@ -60,6 +60,7 @@ public sealed partial class MainWindow
     // Native Win11 DWM Non-Client Caption drag controller
     private InputNonClientPointerSource? _nonClientSource;
     private bool _hasPopulatedHomePassthrough;
+    private bool _xamlRootSubscribed;
     private bool _trackingNcLeave;
     private bool _nativeDragOver;
     private bool _xamlDragOver;
@@ -257,20 +258,45 @@ public sealed partial class MainWindow
         EmptyStatePanel.Margin = new Thickness(0, 0, effectiveRight, 0);
     }
 
+    private double GetEffectiveDpiScale()
+    {
+        double xamlScale = RootGrid.XamlRoot?.RasterizationScale ?? 0.0;
+        if (xamlScale > 0.1) return xamlScale;
+        uint dpi = Win32Native.GetDpiForWindow(_mainHwnd);
+        return dpi > 0 ? dpi / 96.0 : 1.0;
+    }
+
+    private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        if (_shutdownStarted) return;
+        double scale = sender.RasterizationScale;
+        if (Math.Abs(scale - _lastWinMetrics.scale) > 0.001)
+        {
+            UpdateAdaptiveSidebarWidth();
+            UpdateAdaptiveOscLayout();
+            UpdateAdaptiveHomeCentering();
+            ClampSettingsCardIntoView();
+            UpdateNativeTitleBarDragRegion();
+            _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
+            SyncBackdropMasks(force: true);
+        }
+    }
+
     private void SyncBackdropMasks(bool force = false)
     {
         double winW = RootGrid.ActualWidth;
         double winH = RootGrid.ActualHeight;
         if (winW < 1 || winH < 1) return;
 
-        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
-        if (force || Math.Abs(winW - _lastWinMetrics.w) > 0.25 ||
-            Math.Abs(winH - _lastWinMetrics.h) > 0.25 ||
-            Math.Abs(scale - _lastWinMetrics.scale) > 0.001)
+        double scale = GetEffectiveDpiScale();
+        bool metricsChanged = Math.Abs(winW - _lastWinMetrics.w) > 0.25 ||
+                              Math.Abs(winH - _lastWinMetrics.h) > 0.25 ||
+                              Math.Abs(scale - _lastWinMetrics.scale) > 0.001;
+        if (force || metricsChanged)
         {
             _lastWinMetrics = (winW, winH, scale);
             _backdrop.SetWindowSize(winW, winH, scale);
-            force = true;
+            if (metricsChanged) force = true;
         }
 
         float oscOp = (float)_animOsc.Current;
@@ -296,7 +322,8 @@ public sealed partial class MainWindow
         (bool vis, double x, double y, double w, double h, float op) side = sideVis
             ? (true, sideX, 0d, sideW, winH, sideOp)
             : (false, 0d, 0d, 0d, 0d, 0f);
-        if (force || !RectEq(side, _lastSidebar))
+        bool sideChanged = force || !RectEq(side, _lastSidebar);
+        if (sideChanged)
         {
             _lastSidebar = side;
             _backdrop.SetSidebarRect(side.vis, side.x, side.y, side.w, side.h, side.op);
@@ -347,7 +374,7 @@ public sealed partial class MainWindow
             _backdrop.SetMenuRect(menuRect.vis, menuRect.x, menuRect.y, menuRect.w, menuRect.h, menuRect.op);
         }
 
-        if (floatingChanged)
+        if (floatingChanged || (!_hasMedia && sideChanged))
         {
             UpdateUnderFloatingCutout(setRect, menuRect);
         }
@@ -491,20 +518,19 @@ public sealed partial class MainWindow
             Y = unchecked((short)((lParam.ToInt64() >> 16) & 0xFFFF))
         };
         Win32Native.ScreenToClient(hWnd, ref pt);
-        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
-        if (scale <= 0) scale = 1.0;
+        double scale = GetEffectiveDpiScale();
         return new Point(pt.X / scale, pt.Y / scale);
     }
 
-    private RectInt32? ElementToPhysicalRect(FrameworkElement el, double padDip = 0)
+    private RectInt32? ElementToPhysicalRect(FrameworkElement el, double padDip = 0, double offsetYDip = 0)
     {
         if (el.Visibility != Visibility.Visible || el.ActualWidth < 1 || el.ActualHeight < 1) return null;
         try
         {
-            double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+            double scale = GetEffectiveDpiScale();
             var pt = el.TransformToVisual(RootGrid).TransformPoint(new Point(0, 0));
             int x = (int)Math.Floor((pt.X - padDip) * scale);
-            int y = (int)Math.Floor((pt.Y - padDip) * scale);
+            int y = (int)Math.Floor((pt.Y + offsetYDip - padDip) * scale);
             int w = (int)Math.Ceiling((el.ActualWidth + padDip * 2) * scale);
             int h = (int)Math.Ceiling((el.ActualHeight + padDip * 2) * scale);
             return new RectInt32(Math.Max(0, x), Math.Max(0, y), Math.Max(1, w), Math.Max(1, h));
@@ -521,7 +547,7 @@ public sealed partial class MainWindow
             double winH = RootGrid.ActualHeight;
             if (winW < 100 || winH < 100) return;
 
-            double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+            double scale = GetEffectiveDpiScale();
             int physW = (int)Math.Ceiling(winW * scale);
             int physH = (int)Math.Ceiling(winH * scale);
 
@@ -578,7 +604,8 @@ public sealed partial class MainWindow
             }
             if (_hasMedia && (_oscShown || _animOsc.Target > 0.5) && OscHost.Visibility == Visibility.Visible)
             {
-                if (ElementToPhysicalRect(OscCapsule, 2) is { } oscRect) holes.Add(oscRect);
+                if (ElementToPhysicalRect(OscCapsule, 2, offsetYDip: -OscCapsuleTranslate.Y) is { } oscRect)
+                    holes.Add(oscRect);
             }
 
             if (holes.Count > 0)
@@ -596,7 +623,7 @@ public sealed partial class MainWindow
         if (!Win32Native.GetClientRect(_mainHwnd, out var cr)) return false;
         var origin = new Win32Native.POINT { X = cr.Left, Y = cr.Top };
         Win32Native.ClientToScreen(_mainHwnd, ref origin);
-        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        double scale = GetEffectiveDpiScale();
         double topPx = 48 * scale;
         return cur.X >= origin.X && cur.X <= origin.X + (cr.Right - cr.Left) &&
                cur.Y >= origin.Y && cur.Y <= origin.Y + topPx;
@@ -642,7 +669,7 @@ public sealed partial class MainWindow
         {
             _oscShown = true;
             OscHost.Visibility = Visibility.Visible;
-            UpdateTimeDisplay();
+            UpdateTimeDisplay(force: true);
             _animOsc.AnimateTo(1.0, 150, easeOut: true);
             EnsureMotionLoop();
             SyncBackdropMasks(force: true);
@@ -1403,6 +1430,11 @@ public sealed partial class MainWindow
 
     private void RootGrid_Loaded(object sender, RoutedEventArgs e)
     {
+        if (!_xamlRootSubscribed && RootGrid.XamlRoot is not null)
+        {
+            _xamlRootSubscribed = true;
+            RootGrid.XamlRoot.Changed += XamlRoot_Changed;
+        }
         _nativeDropTarget.Attach(_mainHwnd);
         SyncWindowFrameTheme();
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, SyncWindowFrameTheme);
@@ -1413,8 +1445,7 @@ public sealed partial class MainWindow
         if (!_rightOpen || SidebarPanel.Visibility != Visibility.Visible) return false;
         var pt = new Win32Native.POINT { X = screenX, Y = screenY };
         Win32Native.ScreenToClient(_mainHwnd, ref pt);
-        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
-        if (scale <= 0) scale = 1.0;
+        double scale = GetEffectiveDpiScale();
         double dipX = pt.X / scale;
         return dipX >= RootGrid.ActualWidth - SidebarPanel.Width;
     }

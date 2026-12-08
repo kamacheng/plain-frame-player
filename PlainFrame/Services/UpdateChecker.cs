@@ -10,7 +10,7 @@ public static class UpdateChecker
 {
     public const string RepoUrl = "https://github.com/kamacheng/plain-frame-player";
     private const string LatestReleaseApi = "https://api.github.com/repos/kamacheng/plain-frame-player/releases/latest";
-    public const string AppVersion = "0.3.1";
+    public const string AppVersion = "0.3.2";
 
     private static readonly HttpClient ApiHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
     private static readonly HttpClient DownloadHttp = new() { Timeout = Timeout.InfiniteTimeSpan };

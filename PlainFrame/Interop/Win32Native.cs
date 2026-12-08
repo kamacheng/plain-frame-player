@@ -25,6 +25,7 @@ public static class Win32Native
     public const uint WM_ENTERSIZEMOVE = 0x0231;
     public const uint WM_EXITSIZEMOVE = 0x0232;
     public const uint WM_NCMOUSELEAVE = 0x02A2;
+    public const uint WM_DPICHANGED = 0x02E0;
     public const uint WM_THEMECHANGED = 0x031A;
     public const uint WM_DWMCOMPOSITIONCHANGED = 0x031E;
     public const int HTTRANSPARENT = -1;
@@ -96,6 +97,7 @@ public static class Win32Native
     public const uint DWM_BB_ENABLE = 0x00000001;
     public const uint DWM_BB_BLURREGION = 0x00000002;
 
+    public const uint MONITOR_DEFAULTTONULL = 0;
     public const uint MONITOR_DEFAULTTONEAREST = 2;
 
     private const uint FO_DELETE = 3;
@@ -288,6 +290,9 @@ public static class Win32Native
 
     [DllImport("user32.dll")]
     public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);

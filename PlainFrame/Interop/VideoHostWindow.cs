@@ -63,10 +63,11 @@ public sealed unsafe class VideoHostWindow : IDisposable
     private int _requestedSwapW = -1;
     private int _requestedSwapH = -1;
 
-    // Virtual-screen bounds of our stationary click-through DirectComposition host HWND.
-    // Because the HWND origin NEVER moves during drag-resize, _rootVisual.Offset and _rootVisual.Size
-    // commit atomically in a single DWM transaction — completely eliminating right-edge jitter on
-    // left/bottom-left drags and bottom-edge jitter on top/top-left/top-right drags.
+    // Monitor-pinned bounds of our stationary click-through DirectComposition host HWND.
+    // Pinning strictly to MainWindow's current monitor (falling back to the virtual screen only
+    // while straddling two monitors) keeps VideoHostWindow on the exact same monitor, DPI, refresh
+    // rate, and DWM/MPO output target as MainWindow while staying 100% stationary during drag-resize
+    // (zero left/top-edge jitter).
     private int _hostX;
     private int _hostY;
     private int _hostW;
@@ -318,19 +319,58 @@ public sealed unsafe class VideoHostWindow : IDisposable
             Win32Native.SWP_NOSIZE | Win32Native.SWP_NOMOVE | Win32Native.SWP_NOZORDER);
     }
 
+    private static void ResolveHostBounds(
+        IntPtr overlayHwnd, int clientX, int clientY, int clientW, int clientH,
+        out int hx, out int hy, out int hw, out int hh)
+    {
+        IntPtr mainMon = Win32Native.MonitorFromWindow(overlayHwnd, Win32Native.MONITOR_DEFAULTTONEAREST);
+        var mi = new Win32Native.MONITORINFO { cbSize = (uint)Marshal.SizeOf<Win32Native.MONITORINFO>() };
+        if (mainMon != IntPtr.Zero && Win32Native.GetMonitorInfoW(mainMon, ref mi))
+        {
+            var mon = mi.rcMonitor;
+            bool fitsInMonitor = clientX >= mon.Left && clientY >= mon.Top &&
+                                 clientX + clientW <= mon.Right && clientY + clientH <= mon.Bottom;
+            if (fitsInMonitor || !StraddlesAnotherMonitor(mainMon, clientX, clientY, clientW, clientH))
+            {
+                hx = mon.Left;
+                hy = mon.Top;
+                hw = Math.Max(1, mon.Right - mon.Left);
+                hh = Math.Max(1, mon.Bottom - mon.Top);
+                return;
+            }
+        }
+
+        ReadVirtualScreenBounds(out hx, out hy, out hw, out hh);
+    }
+
+    private static bool StraddlesAnotherMonitor(IntPtr mainMon, int x, int y, int w, int h)
+    {
+        int r = x + Math.Max(0, w - 1);
+        int b = y + Math.Max(0, h - 1);
+        int mx = x + w / 2;
+        int my = y + h / 2;
+        return IsOtherMonitor(mainMon, x, y) ||
+               IsOtherMonitor(mainMon, r, y) ||
+               IsOtherMonitor(mainMon, x, b) ||
+               IsOtherMonitor(mainMon, r, b) ||
+               IsOtherMonitor(mainMon, mx, y) ||
+               IsOtherMonitor(mainMon, mx, b) ||
+               IsOtherMonitor(mainMon, x, my) ||
+               IsOtherMonitor(mainMon, r, my);
+    }
+
+    private static bool IsOtherMonitor(IntPtr mainMon, int x, int y)
+    {
+        IntPtr m = Win32Native.MonitorFromPoint(new Win32Native.POINT { X = x, Y = y }, Win32Native.MONITOR_DEFAULTTONULL);
+        return m != IntPtr.Zero && m != mainMon;
+    }
+
     public void RefreshVirtualScreenBounds(IntPtr overlayHwnd, bool forceSquareCorners = false)
     {
         if (Hwnd == IntPtr.Zero) return;
-        ReadVirtualScreenBounds(out int vx, out int vy, out int vw, out int vh);
-        if (vx == _hostX && vy == _hostY && vw == _hostW && vh == _hostH) return;
-
-        _hostX = vx;
-        _hostY = vy;
-        _hostW = vw;
-        _hostH = vh;
-        Win32Native.SetWindowPos(
-            Hwnd, IntPtr.Zero, _hostX, _hostY, _hostW, _hostH,
-            Win32Native.SWP_NOACTIVATE | Win32Native.SWP_NOOWNERZORDER | Win32Native.SWP_NOZORDER);
+        // Invalidate cached host & visual geometry so SyncToOverlay re-pins to the updated display layout
+        _hostW = -1;
+        _hostH = -1;
         _lastX = int.MinValue;
         _lastY = int.MinValue;
         SyncToOverlay(overlayHwnd, forceSquareCorners, forceZOrder: true);
@@ -352,17 +392,27 @@ public sealed unsafe class VideoHostWindow : IDisposable
         int h = Math.Max(1, rc.Bottom - rc.Top);
 
         bool hostBoundsChanged = false;
-        if (pt.X < _hostX || pt.Y < _hostY || pt.X + w > _hostX + _hostW || pt.Y + h > _hostY + _hostH)
+        ResolveHostBounds(overlayHwnd, pt.X, pt.Y, w, h, out int tx, out int ty, out int tw, out int th);
+        if (_liveResizing)
         {
-            ReadVirtualScreenBounds(out int vx, out int vy, out int vw, out int vh);
-            if (vx != _hostX || vy != _hostY || vw != _hostW || vh != _hostH)
+            bool exceededHost = pt.X < _hostX || pt.Y < _hostY ||
+                                pt.X + w > _hostX + _hostW || pt.Y + h > _hostY + _hostH;
+            if (exceededHost && (tx != _hostX || ty != _hostY || tw != _hostW || th != _hostH))
             {
-                _hostX = vx;
-                _hostY = vy;
-                _hostW = vw;
-                _hostH = vh;
+                _hostX = tx;
+                _hostY = ty;
+                _hostW = tw;
+                _hostH = th;
                 hostBoundsChanged = true;
             }
+        }
+        else if (tx != _hostX || ty != _hostY || tw != _hostW || th != _hostH)
+        {
+            _hostX = tx;
+            _hostY = ty;
+            _hostW = tw;
+            _hostH = th;
+            hostBoundsChanged = true;
         }
 
         bool square = forceSquareCorners || Win32Native.IsZoomed(overlayHwnd);
@@ -385,7 +435,7 @@ public sealed unsafe class VideoHostWindow : IDisposable
         _visible = true;
 
         // Atomic DWM visual update: Offset + Size + Clip all commit in ONE single transaction
-        // while the host HWND remains completely stationary (0 SetWindowPos during drag!).
+        // while the host HWND remains completely stationary on the active monitor (0 SetWindowPos during drag!).
         if (moved || showing || hostBoundsChanged)
         {
             if (_rootVisual is not null)
@@ -409,7 +459,7 @@ public sealed unsafe class VideoHostWindow : IDisposable
             uint flags = Win32Native.SWP_NOACTIVATE | Win32Native.SWP_NOOWNERZORDER;
             if (showing) flags |= Win32Native.SWP_SHOWWINDOW;
             if (!hostBoundsChanged) flags |= Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE;
-            if (!forceZOrder && !showing) flags |= Win32Native.SWP_NOZORDER;
+            if (!forceZOrder && !showing && !hostBoundsChanged) flags |= Win32Native.SWP_NOZORDER;
             Win32Native.SetWindowPos(Hwnd, overlayHwnd, _hostX, _hostY, _hostW, _hostH, flags);
         }
 
