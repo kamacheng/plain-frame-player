@@ -44,6 +44,7 @@ public sealed partial class MainWindow
     private DispatcherQueueTimer _osdTimer = null!;
     private DispatcherQueueTimer _frameOsdTimer = null!;
     private DispatcherQueueTimer _sortMenuHideTimer = null!;
+    private DispatcherQueueTimer _thumbSyncTimer = null!;
 
     // Hotzone & hover states
     private bool _oscShown;
@@ -153,6 +154,11 @@ public sealed partial class MainWindow
             }
         };
 
+        _thumbSyncTimer = DispatcherQueue.CreateTimer();
+        _thumbSyncTimer.Interval = TimeSpan.FromMilliseconds(1200);
+        _thumbSyncTimer.IsRepeating = false;
+        _thumbSyncTimer.Tick += (_, _) => FlushPendingThumbSync();
+
         InitializeShortcutTimers();
     }
 
@@ -225,8 +231,15 @@ public sealed partial class MainWindow
         double rightInset = _animSidebar.Current * SidebarPanel.Width;
         ComputeOscMetrics(winW, winH, rightInset, out _, out double w, out double bottomGap, out double effectiveRightInset);
 
-        OscCapsule.Width = w;
-        OscHost.Margin = new Thickness(0, 0, effectiveRightInset, bottomGap);
+        if (Math.Abs(OscCapsule.Width - w) > 0.25)
+        {
+            OscCapsule.Width = w;
+        }
+        var curMargin = OscHost.Margin;
+        if (Math.Abs(curMargin.Right - effectiveRightInset) > 0.25 || Math.Abs(curMargin.Bottom - bottomGap) > 0.25)
+        {
+            OscHost.Margin = new Thickness(0, 0, effectiveRightInset, bottomGap);
+        }
 
         double targetVolW = w < 388 ? 48.0 : 76.0;
         if (Math.Abs(VolumeWrap.Width - targetVolW) > 0.5)
@@ -255,7 +268,10 @@ public sealed partial class MainWindow
         if (winW < 100) return;
         double rightInset = _hideSidebarForResize ? 0.0 : _animSidebar.Current * SidebarPanel.Width;
         double effectiveRight = CanFitHomeBesideSidebar() ? rightInset : 0.0;
-        EmptyStatePanel.Margin = new Thickness(0, 0, effectiveRight, 0);
+        if (Math.Abs(EmptyStatePanel.Margin.Right - effectiveRight) > 0.25)
+        {
+            EmptyStatePanel.Margin = new Thickness(0, 0, effectiveRight, 0);
+        }
     }
 
     private double GetEffectiveDpiScale()
@@ -288,101 +304,122 @@ public sealed partial class MainWindow
         double winH = RootGrid.ActualHeight;
         if (winW < 1 || winH < 1) return;
 
-        double scale = GetEffectiveDpiScale();
-        bool metricsChanged = Math.Abs(winW - _lastWinMetrics.w) > 0.25 ||
-                              Math.Abs(winH - _lastWinMetrics.h) > 0.25 ||
-                              Math.Abs(scale - _lastWinMetrics.scale) > 0.001;
-        if (force || metricsChanged)
+        bool needDragRegionUpdate = false;
+        _backdrop.BeginBatch();
+        try
         {
-            _lastWinMetrics = (winW, winH, scale);
-            _backdrop.SetWindowSize(winW, winH, scale);
-            if (metricsChanged) force = true;
-        }
-
-        float oscOp = (float)_animOsc.Current;
-        var oscBase = GetMaskRect(OscHost.Visibility == Visibility.Visible && oscOp > 0.005f, OscCapsule);
-        var osc = (oscBase.vis, oscBase.x, oscBase.y, oscBase.w, oscBase.h, op: oscOp);
-        if (force || !RectEq(osc, _lastOsc))
-        {
-            bool visChanged = osc.vis != _lastOsc.vis;
-            bool geomChanged = Math.Abs(osc.x - _lastOsc.x) > 0.5 || Math.Abs(osc.y - _lastOsc.y) > 0.5 ||
-                               Math.Abs(osc.w - _lastOsc.w) > 0.5 || Math.Abs(osc.h - _lastOsc.h) > 0.5;
-            _lastOsc = osc;
-            _backdrop.SetOscRect(osc.vis, osc.x, osc.y, osc.w, osc.h, osc.op);
-            if (visChanged || (!_animOsc.Active && geomChanged))
+            double scale = GetEffectiveDpiScale();
+            bool metricsChanged = Math.Abs(winW - _lastWinMetrics.w) > 0.25 ||
+                                  Math.Abs(winH - _lastWinMetrics.h) > 0.25 ||
+                                  Math.Abs(scale - _lastWinMetrics.scale) > 0.001;
+            if (force || metricsChanged)
             {
+                _lastWinMetrics = (winW, winH, scale);
+                _backdrop.SetWindowSize(winW, winH, scale);
+                if (metricsChanged) force = true;
+            }
+
+            float oscOp = (float)_animOsc.Current;
+            bool oscVis = OscHost.Visibility == Visibility.Visible && oscOp > 0.005f;
+            (bool vis, double x, double y, double w, double h, float op) osc;
+            if (oscVis)
+            {
+                double rightInset = _animSidebar.Current * SidebarPanel.Width;
+                ComputeOscMetrics(winW, winH, rightInset, out double freeW, out double oscW, out double bottomGap, out _);
+                double oscX = (freeW - oscW) * 0.5;
+                double oscY = winH - bottomGap - OscHeight + OscCapsuleTranslate.Y;
+                osc = (true, oscX, oscY, oscW, OscHeight, oscOp);
+            }
+            else
+            {
+                osc = (false, 0d, 0d, 0d, 0d, 0f);
+            }
+            if (force || !RectEq(osc, _lastOsc))
+            {
+                bool visChanged = osc.vis != _lastOsc.vis;
+                bool geomChanged = Math.Abs(osc.x - _lastOsc.x) > 0.5 || Math.Abs(osc.y - _lastOsc.y) > 0.5 ||
+                                   Math.Abs(osc.w - _lastOsc.w) > 0.5 || Math.Abs(osc.h - _lastOsc.h) > 0.5;
+                _lastOsc = osc;
+                _backdrop.SetOscRect(osc.vis, osc.x, osc.y, osc.w, osc.h, osc.op);
+                if (visChanged || (!_animOsc.Active && geomChanged))
+                {
+                    needDragRegionUpdate = true;
+                }
+            }
+
+            float sideOp = (float)_animSidebar.Current;
+            bool sideVis = !_hideSidebarForResize && SidebarPanel.Visibility == Visibility.Visible && sideOp > 0.005f;
+            double sideW = SidebarPanel.Width;
+            double sideX = Math.Max(0.0, winW - sideW) + SidebarTranslate.X;
+            (bool vis, double x, double y, double w, double h, float op) side = sideVis
+                ? (true, sideX, 0d, sideW, winH, sideOp)
+                : (false, 0d, 0d, 0d, 0d, 0f);
+            bool sideChanged = force || !RectEq(side, _lastSidebar);
+            if (sideChanged)
+            {
+                _lastSidebar = side;
+                _backdrop.SetSidebarRect(side.vis, side.x, side.y, side.w, side.h, side.op);
+            }
+
+            float setOp = (float)_animSettings.Current;
+            bool setVis = SettingsLayer.Visibility == Visibility.Visible && setOp > 0.005f;
+            (bool vis, double x, double y, double w, double h, float op) setRect;
+            if (setVis)
+            {
+                double rawW = double.IsNaN(SettingsCard.Width) ? SettingsCard.ActualWidth : SettingsCard.Width;
+                double rawH = double.IsNaN(SettingsCard.Height) ? SettingsCard.ActualHeight : SettingsCard.Height;
+                double s = 0.96 + 0.04 * _animSettings.Current;
+                double sw = rawW * s;
+                double sh = rawH * s;
+                double sx = Canvas.GetLeft(SettingsCard) + (rawW - sw) * 0.5;
+                double sy = Canvas.GetTop(SettingsCard) + (rawH - sh) * 0.5;
+                setRect = (true, sx, sy, sw, sh, setOp);
+            }
+            else
+            {
+                setRect = (false, 0d, 0d, 0d, 0d, 0f);
+            }
+
+            float menuOp = (float)_animMenu.Current;
+            bool menuVis = ContextMenuBackdrop.Visibility == Visibility.Visible && menuOp > 0.005f;
+            (bool vis, double x, double y, double w, double h, float op) menuRect;
+            if (menuVis)
+            {
+                double mw = ContextMenuCard.ActualWidth > 1 ? ContextMenuCard.ActualWidth : ContextMenuCard.DesiredSize.Width;
+                double mh = ContextMenuCard.ActualHeight > 1 ? ContextMenuCard.ActualHeight : ContextMenuCard.DesiredSize.Height;
+                menuRect = (true, Canvas.GetLeft(ContextMenuCard), Canvas.GetTop(ContextMenuCard) + ContextMenuTranslate.Y, mw, mh, menuOp);
+            }
+            else
+            {
+                menuRect = (false, 0d, 0d, 0d, 0d, 0f);
+            }
+
+            bool floatingChanged = force || !RectEq(setRect, _lastSettings) || !RectEq(menuRect, _lastMenu);
+            if (force || !RectEq(setRect, _lastSettings))
+            {
+                _lastSettings = setRect;
+                _backdrop.SetSettingsRect(setRect.vis, setRect.x, setRect.y, setRect.w, setRect.h, setRect.op);
+            }
+            if (force || !RectEq(menuRect, _lastMenu))
+            {
+                _lastMenu = menuRect;
+                _backdrop.SetMenuRect(menuRect.vis, menuRect.x, menuRect.y, menuRect.w, menuRect.h, menuRect.op);
+            }
+
+            if (floatingChanged || (!_hasMedia && sideChanged))
+            {
+                UpdateUnderFloatingCutout(setRect, menuRect);
+            }
+
+            if (force || needDragRegionUpdate || (!_hasMedia && !_hasPopulatedHomePassthrough && HomeOpenBtn.ActualWidth > 0))
+            {
+                if (!_hasMedia && HomeOpenBtn.ActualWidth > 0) _hasPopulatedHomePassthrough = true;
                 UpdateNativeTitleBarDragRegion();
             }
         }
-
-        float sideOp = (float)_animSidebar.Current;
-        bool sideVis = !_hideSidebarForResize && SidebarPanel.Visibility == Visibility.Visible && sideOp > 0.005f;
-        double sideW = SidebarPanel.Width;
-        double sideX = Math.Max(0.0, winW - sideW) + SidebarTranslate.X;
-        (bool vis, double x, double y, double w, double h, float op) side = sideVis
-            ? (true, sideX, 0d, sideW, winH, sideOp)
-            : (false, 0d, 0d, 0d, 0d, 0f);
-        bool sideChanged = force || !RectEq(side, _lastSidebar);
-        if (sideChanged)
+        finally
         {
-            _lastSidebar = side;
-            _backdrop.SetSidebarRect(side.vis, side.x, side.y, side.w, side.h, side.op);
-        }
-
-        float setOp = (float)_animSettings.Current;
-        bool setVis = SettingsLayer.Visibility == Visibility.Visible && setOp > 0.005f;
-        (bool vis, double x, double y, double w, double h, float op) setRect;
-        if (setVis)
-        {
-            double rawW = double.IsNaN(SettingsCard.Width) ? SettingsCard.ActualWidth : SettingsCard.Width;
-            double rawH = double.IsNaN(SettingsCard.Height) ? SettingsCard.ActualHeight : SettingsCard.Height;
-            double s = 0.96 + 0.04 * _animSettings.Current;
-            double sw = rawW * s;
-            double sh = rawH * s;
-            double sx = Canvas.GetLeft(SettingsCard) + (rawW - sw) * 0.5;
-            double sy = Canvas.GetTop(SettingsCard) + (rawH - sh) * 0.5;
-            setRect = (true, sx, sy, sw, sh, setOp);
-        }
-        else
-        {
-            setRect = (false, 0d, 0d, 0d, 0d, 0f);
-        }
-
-        float menuOp = (float)_animMenu.Current;
-        bool menuVis = ContextMenuBackdrop.Visibility == Visibility.Visible && menuOp > 0.005f;
-        (bool vis, double x, double y, double w, double h, float op) menuRect;
-        if (menuVis)
-        {
-            double mw = ContextMenuCard.ActualWidth > 1 ? ContextMenuCard.ActualWidth : ContextMenuCard.DesiredSize.Width;
-            double mh = ContextMenuCard.ActualHeight > 1 ? ContextMenuCard.ActualHeight : ContextMenuCard.DesiredSize.Height;
-            menuRect = (true, Canvas.GetLeft(ContextMenuCard), Canvas.GetTop(ContextMenuCard) + ContextMenuTranslate.Y, mw, mh, menuOp);
-        }
-        else
-        {
-            menuRect = (false, 0d, 0d, 0d, 0d, 0f);
-        }
-
-        bool floatingChanged = force || !RectEq(setRect, _lastSettings) || !RectEq(menuRect, _lastMenu);
-        if (force || !RectEq(setRect, _lastSettings))
-        {
-            _lastSettings = setRect;
-            _backdrop.SetSettingsRect(setRect.vis, setRect.x, setRect.y, setRect.w, setRect.h, setRect.op);
-        }
-        if (force || !RectEq(menuRect, _lastMenu))
-        {
-            _lastMenu = menuRect;
-            _backdrop.SetMenuRect(menuRect.vis, menuRect.x, menuRect.y, menuRect.w, menuRect.h, menuRect.op);
-        }
-
-        if (floatingChanged || (!_hasMedia && sideChanged))
-        {
-            UpdateUnderFloatingCutout(setRect, menuRect);
-        }
-
-        if (force || (!_hasMedia && !_hasPopulatedHomePassthrough && HomeOpenBtn.ActualWidth > 0))
-        {
-            if (!_hasMedia && HomeOpenBtn.ActualWidth > 0) _hasPopulatedHomePassthrough = true;
-            UpdateNativeTitleBarDragRegion();
+            _backdrop.EndBatch();
         }
     }
 
@@ -1437,7 +1474,34 @@ public sealed partial class MainWindow
         }
         _nativeDropTarget.Attach(_mainHwnd);
         SyncWindowFrameTheme();
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, SyncWindowFrameTheme);
+        _backdrop.ForceRefreshBackdrop();
+        _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
+        SyncBackdropMasks(force: true);
+
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (_shutdownStarted) return;
+            if (!_everActivated) EnsureForegroundOnLaunch();
+            SyncWindowFrameTheme();
+            _backdrop.ForceRefreshBackdrop();
+            _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
+            SyncBackdropMasks(force: true);
+        });
+
+        // One-shot startup watchdog: guards against WinUI 3 / DWM cold-start race where an initial
+        // unactivated window shows only its 1px border until minimize/restore triggers a repaint.
+        var startupGuard = DispatcherQueue.CreateTimer();
+        startupGuard.Interval = TimeSpan.FromMilliseconds(220);
+        startupGuard.IsRepeating = false;
+        startupGuard.Tick += (_, _) =>
+        {
+            if (_shutdownStarted) return;
+            if (!_everActivated) EnsureForegroundOnLaunch();
+            _backdrop.ForceRefreshBackdrop();
+            _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
+            SyncBackdropMasks(force: true);
+        };
+        startupGuard.Start();
     }
 
     private bool IsScreenPointOverSidebar(int screenX, int screenY)

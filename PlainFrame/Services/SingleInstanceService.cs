@@ -32,18 +32,22 @@ public sealed class SingleInstanceService : IDisposable
         return true;
     }
 
-    public static void SendFilesToPrimary(string[] paths)
+    public static bool SendFilesToPrimary(string[] paths)
     {
         try
         {
             using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-            client.Connect(1200);
+            client.Connect(450);
             string payload = string.Join('\n', paths);
             byte[] bytes = Encoding.UTF8.GetBytes(payload);
             client.Write(bytes, 0, bytes.Length);
             client.Flush();
+            return true;
         }
-        catch { /* primary not reachable */ }
+        catch
+        {
+            return false;
+        }
     }
 
     private async Task ListenLoop(CancellationToken ct)

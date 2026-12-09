@@ -14,6 +14,11 @@ internal static class Launcher
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetCommandLineW();
 
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    private const int ASFW_ANY = -1;
+
     [STAThread]
     private static int Main()
     {
@@ -31,7 +36,17 @@ internal static class Launcher
 
         try
         {
-            Process.Start(psi);
+            // Transfer Windows Explorer's foreground launch lock to the real WinUI 3 process
+            // and keep the launcher alive briefly until app\PlainFrame.exe starts its message loop.
+            AllowSetForegroundWindow(ASFW_ANY);
+            using (Process proc = Process.Start(psi))
+            {
+                if (proc != null)
+                {
+                    try { AllowSetForegroundWindow(proc.Id); } catch { }
+                    try { proc.WaitForInputIdle(1200); } catch { }
+                }
+            }
             return 0;
         }
         catch

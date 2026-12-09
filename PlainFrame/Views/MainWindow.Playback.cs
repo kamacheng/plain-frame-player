@@ -59,6 +59,17 @@ public sealed partial class MainWindow
     private double _boostSavedSpeed = 1.0;
     private bool _boostSavedPause;
     private int _boostRunId;
+    private string? _pendingThumbPath;
+
+    private void FlushPendingThumbSync()
+    {
+        _thumbSyncTimer.Stop();
+        string? path = _pendingThumbPath;
+        _pendingThumbPath = null;
+        if (_shutdownStarted || !_hasMedia || string.IsNullOrEmpty(path)) return;
+        if (!string.Equals(path, _currentPath, StringComparison.OrdinalIgnoreCase)) return;
+        _thumbs.SyncFile(path);
+    }
 
     private void InitializeMpvEngine()
     {
@@ -932,7 +943,12 @@ public sealed partial class MainWindow
         _mpv.SetPropertyDouble("speed", 1.0);
         _mpv.SetPropertyFlag("pause", false);
         _mpv.CommandAsync("loadfile", item.Path, "replace");
-        _thumbs.SyncFile(item.Path);
+
+        // Defer second libmpv thumbnail engine init off the critical launch UI frame so double-clicking
+        // a video shows the first frame & responds to messages immediately without a 300-800ms stall.
+        _pendingThumbPath = item.Path;
+        _thumbSyncTimer.Stop();
+        _thumbSyncTimer.Start();
 
         UpdatePlayPauseUi();
         UpdateTimeDisplay();
@@ -979,6 +995,8 @@ public sealed partial class MainWindow
         _lastFittedAspect = 0;
 
         _mpv.CommandAsync("stop");
+        _thumbSyncTimer.Stop();
+        _pendingThumbPath = null;
         _thumbs.SyncFile(null);
         _videoHost.SetActive(false, _mainHwnd, _isFullscreen);
         _backdrop.SetHomeVisible(true);
@@ -1743,6 +1761,7 @@ public sealed partial class MainWindow
         }
 
         if (_duration <= 0 || !_hasMedia) return;
+        if (_pendingThumbPath is not null) FlushPendingThumbSync();
         double hoverT = SeekTimeAt(pt.Position.X);
         double scale = GetEffectiveDpiScale();
         var rootPt = SeekWrap.TransformToVisual(RootGrid).TransformPoint(new Point(pt.Position.X, 0));

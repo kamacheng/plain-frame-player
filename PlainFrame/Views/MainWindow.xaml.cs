@@ -152,6 +152,7 @@ public sealed partial class MainWindow : Window
     private UpdateCheckResult? _updateInfo;
     private bool _frostDragging;
     private bool _shutdownStarted;
+    private bool _everActivated;
 
     // Aspect-locked drag-resize session origin (captured on WM_ENTERSIZEMOVE for zero-drift symmetric sizing)
     private bool _sizingHasOrigin;
@@ -420,16 +421,29 @@ public sealed partial class MainWindow : Window
 
         if (uMsg == Win32Native.WM_WINDOWPOSCHANGED)
         {
-            // MainWindow's new client rect is already committed in win32k before DefSubclassProc;
-            // syncing VideoHostWindow + opaque backing synchronously here keeps all layers in
-            // 0ms lockstep on the exact same DWM VSync and gives libmpv's async vo thread an
-            // immediate ResizeBuffers head-start in parallel with WinUI 3.
-            _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: false);
+            // MainWindow's new client rect and Z-order are already committed in win32k before DefSubclassProc;
+            // syncing VideoHostWindow synchronously here (including whenever Z-order changes or the window
+            // first becomes visible) keeps VideoHostWindow strictly 1 slot behind MainWindow on every VSync
+            // so no background window (like Explorer) can ever slip in between.
+            bool zOrShow = false;
+            if (lParam != IntPtr.Zero)
+            {
+                var wp = Marshal.PtrToStructure<Win32Native.WINDOWPOS>(lParam);
+                zOrShow = (wp.flags & Win32Native.SWP_NOZORDER) == 0 ||
+                          (wp.flags & Win32Native.SWP_SHOWWINDOW) != 0;
+            }
+            _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: zOrShow);
         }
 
         IntPtr res = Win32Native.DefSubclassProc(hWnd, uMsg, wParam, lParam);
         switch (uMsg)
         {
+            case Win32Native.WM_SIZE:
+                if (wParam.ToInt64() is 0 or 2) // SIZE_RESTORED or SIZE_MAXIMIZED
+                {
+                    _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: true);
+                }
+                break;
             case Win32Native.WM_DWMCOMPOSITIONCHANGED:
                 _backdrop.ReapplyDwmTransparency();
                 SyncWindowFrameTheme(refreshSystemTheme: true);
@@ -461,6 +475,7 @@ public sealed partial class MainWindow : Window
                 });
                 break;
             case Win32Native.WM_ACTIVATE:
+                if ((wParam.ToInt64() & 0xFFFF) != 0) _everActivated = true;
                 _backdrop.ReapplyDwmTransparency();
                 SyncWindowFrameTheme(refreshSystemTheme: false);
                 _videoHost.SyncToOverlay(hWnd, _isFullscreen, forceZOrder: true);
@@ -668,13 +683,18 @@ public sealed partial class MainWindow : Window
         if (_shutdownStarted) return;
         _shutdownStarted = true;
 
-        // 1. Instant (< 1ms) visual hide before any teardown so the window never freezes or spins on close
+        // 1. Release single-instance mutex & named pipe FIRST (< 0.1ms) so rapid close + reopen
+        //    by double-clicking another video never races this shutting-down instance.
+        try { BeforeProcessExit?.Invoke(); } catch { }
+
+        // 2. Instant (< 1ms) visual hide before any teardown so the window never freezes or spins on close
         try { _updateCts?.Cancel(); } catch { }
+        _thumbSyncTimer.Stop();
         Win32Native.ShowWindow(_mainHwnd, Win32Native.SW_HIDE);
         _videoHost.Hide();
         _thumbs.Hide();
 
-        // 2. Restore cursor / display sleep & persist preferences
+        // 3. Restore cursor / display sleep & persist preferences
         SetCursorHidden(false);
         UpdateSleepPrevention(forceDisable: true);
         _boostActive = false;
@@ -692,22 +712,75 @@ public sealed partial class MainWindow : Window
         _store.Window.RightPanelWidth = (int)Math.Round(_rightPanelCustomW);
         _store.Save();
 
-        // 3. Release single-instance mutex immediately so reopening right away never collides
-        try { BeforeProcessExit?.Invoke(); } catch { }
+        // Hard-exit watchdog: settings & single-instance mutex are already finalized above.
+        // Guarantees the process can never linger as a hidden zombie if DWM / DXGI / OLE teardown
+        // deadlocks on rapid open-close cycles.
+        new Thread(() =>
+        {
+            Thread.Sleep(450);
+            Win32Native.TerminateProcess(Win32Native.GetCurrentProcess(), 0);
+        }) { IsBackground = true }.Start();
 
-        Win32Native.RemoveWindowSubclass(_mainHwnd, _subclassProc, SubclassId);
-        _nativeDropTarget.Dispose();
-        _backdrop.Dispose();
+        try { Win32Native.RemoveWindowSubclass(_mainHwnd, _subclassProc, SubclassId); } catch { }
+        try { _nativeDropTarget.Dispose(); } catch { }
+        try { _backdrop.Dispose(); } catch { }
 
-        // 4. Detach DirectComposition swapchain reference, then tear down libmpv off the UI thread
-        _videoHost.ClearSwapChain();
+        // 4. Detach DirectComposition swapchain reference, give libmpv up to 300ms to release audio/GPU
+        //    handles cleanly, then terminate directly so ExitProcess DLL_PROCESS_DETACH never deadlocks.
+        try { _videoHost.ClearSwapChain(); } catch { }
         var cleanup = Task.Run(() =>
         {
             try { _thumbs.Dispose(); } catch { }
             try { _mpv.Dispose(); } catch { }
         });
-        cleanup.Wait(320);
-        Environment.Exit(0);
+        cleanup.Wait(300);
+        Win32Native.TerminateProcess(Win32Native.GetCurrentProcess(), 0);
+    }
+
+    public void EnsureForegroundOnLaunch()
+    {
+        if (_shutdownStarted || _mainHwnd == IntPtr.Zero) return;
+
+        if (Win32Native.IsIconic(_mainHwnd))
+        {
+            Win32Native.ShowWindow(_mainHwnd, Win32Native.SW_RESTORE);
+        }
+
+        Win32Native.BringWindowToTop(_mainHwnd);
+        Win32Native.SetForegroundWindow(_mainHwnd);
+
+        IntPtr fg = Win32Native.GetForegroundWindow();
+        if (fg != _mainHwnd && fg != IntPtr.Zero)
+        {
+            uint fgTid = Win32Native.GetWindowThreadProcessId(fg, out _);
+            uint curTid = Win32Native.GetCurrentThreadId();
+            bool attached = fgTid != 0 && fgTid != curTid && Win32Native.AttachThreadInput(fgTid, curTid, true);
+            try
+            {
+                Win32Native.BringWindowToTop(_mainHwnd);
+                Win32Native.SetForegroundWindow(_mainHwnd);
+            }
+            finally
+            {
+                if (attached) Win32Native.AttachThreadInput(fgTid, curTid, false);
+            }
+        }
+
+        if (Win32Native.GetForegroundWindow() != _mainHwnd)
+        {
+            const uint zFlags = Win32Native.SWP_NOMOVE | Win32Native.SWP_NOSIZE | Win32Native.SWP_SHOWWINDOW;
+            Win32Native.SetWindowPos(_mainHwnd, Win32Native.HWND_TOPMOST, 0, 0, 0, 0, zFlags);
+            if (!_alwaysOnTop)
+            {
+                Win32Native.SetWindowPos(_mainHwnd, Win32Native.HWND_NOTOPMOST, 0, 0, 0, 0, zFlags);
+            }
+            Win32Native.SetForegroundWindow(_mainHwnd);
+        }
+
+        if (Win32Native.GetForegroundWindow() == _mainHwnd) _everActivated = true;
+        _backdrop.ForceRefreshBackdrop();
+        SyncWindowFrameTheme();
+        _videoHost.SyncToOverlay(_mainHwnd, _isFullscreen, forceZOrder: true);
     }
 
     public void HandleExternalFiles(string[] files)
@@ -717,7 +790,7 @@ public sealed partial class MainWindow : Window
             if (AppWindow.Presenter is OverlappedPresenter p) p.Restore();
         }
         Activate();
-        Win32Native.SetForegroundWindow(_mainHwnd);
+        EnsureForegroundOnLaunch();
         if (files.Length > 0) OpenPaths(files, append: false);
     }
 
