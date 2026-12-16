@@ -7,7 +7,9 @@ namespace PlainFrame;
 public partial class App : Application
 {
     public static MainWindow? MainWin { get; private set; }
+#if !REVIEW_UI
     private readonly SingleInstanceService _singleInstance = new();
+#endif
 
     public App()
     {
@@ -16,6 +18,15 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+#if REVIEW_UI
+        UnhandledException += (_, err) => MainWindow.ReportFailure(err.Exception);
+        try
+        {
+            MainWin = new MainWindow([]);
+            MainWin.StartReview();
+        }
+        catch (Exception ex) { MainWindow.ReportFailure(ex); }
+#else
         string[] cliFiles = Environment.GetCommandLineArgs()
             .Skip(1)
             .Where(a => !string.IsNullOrWhiteSpace(a) && !a.StartsWith('-') && (File.Exists(a) || Directory.Exists(a)))
@@ -53,5 +64,6 @@ public partial class App : Application
         };
         MainWin.Activate();
         MainWin.EnsureForegroundOnLaunch();
+#endif
     }
 }

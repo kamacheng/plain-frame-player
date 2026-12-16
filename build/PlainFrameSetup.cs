@@ -1,7 +1,7 @@
-// Plain Frame - Native Windows 11 Frosted Acrylic Single-Page Installer & Uninstaller
+// Plain Frame - White film single-page Installer & Uninstaller
 // Compiled as 64-bit WPF (.NET Framework 4.8 inbox, zero external runtime dependencies).
 // Payload format: [PE stub][ZIP archive][Int64 payloadOffset][ASCII "PFSETUP1"].
-// When copied to Uninstall.exe (stub only) or launched with --uninstall, enters Uninstall mode.
+// Only the installed Uninstall.exe (stub without payload) enters uninstall mode.
 
 using System;
 using System.Collections.Generic;
@@ -20,7 +20,12 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using System.Windows.Media.Animation;
+using System.Windows.Markup;
+using System.Windows.Automation;
+#if REVIEW_SETUP
+using Registry = PlainFrameSetup.ReviewRegistry;
+#endif
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Plain Frame Setup")]
@@ -32,46 +37,22 @@ namespace PlainFrameSetup
 {
     internal static class Native
     {
-        public const int WM_NCCALCSIZE = 0x0083;
-        public const int GWL_STYLE = -16;
-        public const int WS_SYSMENU = 0x00080000;
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWA_BORDER_COLOR = 34;
-        public const int DWMWA_CAPTION_COLOR = 35;
-        public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
         public const uint DWMWCP_ROUND = 2;
-        public const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
-        public const uint DWMSBT_TRANSIENTWINDOW = 3; // True Windows 11 Acrylic
-        public const uint SWP_NOSIZE = 0x0001;
-        public const uint SWP_NOMOVE = 0x0002;
-        public const uint SWP_NOZORDER = 0x0004;
-        public const uint SWP_FRAMECHANGED = 0x0020;
-
-        [StructLayout(LayoutKind.Sequential)]
-        public struct MARGINS { public int Left, Right, Top, Bottom; }
-
-        [DllImport("dwmapi.dll")]
-        public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref uint val, int size);
-
-        [DllImport("user32.dll")]
-        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
-
-        [DllImport("user32.dll")]
-        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
-        [DllImport("user32.dll")]
-        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
         [DllImport("shell32.dll")]
         public static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 
         public static void NotifyShellAssocChanged()
         {
+#if !REVIEW_SETUP
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+#endif
         }
 
         [ComImport]
@@ -103,17 +84,37 @@ namespace PlainFrameSetup
             void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
         }
 
+        public static void RemoveShortcut(string path, string expectedTarget)
+        {
+            if (!File.Exists(path)) return;
+            var link = (IShellLinkW)new ShellLink();
+            try
+            {
+                ((IPersistFile)link).Load(path, 0);
+                var buffer = new StringBuilder(1024);
+                link.GetPath(buffer, buffer.Capacity, IntPtr.Zero, 4);
+                if (String.Equals(buffer.ToString(), expectedTarget, StringComparison.OrdinalIgnoreCase))
+                    File.Delete(path);
+            }
+            catch (COMException) { /* Not a link that belongs to us. */ }
+            finally { Marshal.FinalReleaseComObject(link); }
+        }
+
         public static void CreateShortcut(string lnkPath, string targetPath, string workingDir, string iconPath, string description)
         {
             string dir = System.IO.Path.GetDirectoryName(lnkPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
             var link = (IShellLinkW)new ShellLink();
-            link.SetPath(targetPath);
-            link.SetWorkingDirectory(workingDir);
-            if (!string.IsNullOrEmpty(iconPath)) link.SetIconLocation(iconPath, 0);
-            if (!string.IsNullOrEmpty(description)) link.SetDescription(description);
-            ((IPersistFile)link).Save(lnkPath, false);
+            try
+            {
+                link.SetPath(targetPath);
+                link.SetWorkingDirectory(workingDir);
+                if (!string.IsNullOrEmpty(iconPath)) link.SetIconLocation(iconPath, 0);
+                if (!string.IsNullOrEmpty(description)) link.SetDescription(description);
+                ((IPersistFile)link).Save(lnkPath, false);
+            }
+            finally { Marshal.FinalReleaseComObject(link); }
         }
     }
 
@@ -189,7 +190,7 @@ namespace PlainFrameSetup
         public static string GetAppVersion()
         {
             var ver = Assembly.GetExecutingAssembly().GetName().Version;
-            return ver != null ? (ver.Major + "." + ver.Minor + "." + ver.Build) : "0.3.0";
+            return ver.ToString(3);
         }
 
         public static string GetSelfExePath()
@@ -242,7 +243,7 @@ namespace PlainFrameSetup
             }
             catch { }
             return System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                SpecialFolder(Environment.SpecialFolder.LocalApplicationData),
                 "Programs",
                 AppName);
         }
@@ -252,312 +253,95 @@ namespace PlainFrameSetup
             return File.Exists(System.IO.Path.Combine(dir, "app", "PlainFrame.exe"));
         }
 
-        public static void StopRunningInstances()
+        public static void StopRunningInstances(string directory)
         {
-            try
+            string player = System.IO.Path.Combine(directory, "app", "PlainFrame.exe");
+            foreach (var process in Process.GetProcessesByName("PlainFrame"))
+            using (process)
             {
-                foreach (var p in Process.GetProcessesByName("PlainFrame"))
+                string path;
+                try { path = process.MainModule.FileName; }
+                catch { continue; }
+                if (!String.Equals(player, path, StringComparison.OrdinalIgnoreCase)) continue;
+                try
                 {
-                    try
-                    {
-                        p.CloseMainWindow();
-                        if (!p.WaitForExit(1200)) p.Kill();
-                        p.WaitForExit(1000);
-                    }
-                    catch { }
+                    process.CloseMainWindow();
+                    if (!process.WaitForExit(4000))
+                        throw new IOException(CultureInfo.CurrentUICulture.Name.StartsWith("zh")
+                            ? "请先关闭正在运行的 Plain Frame。" : "Close Plain Frame before continuing.");
                 }
+                catch (InvalidOperationException) { /* Exited before the close request. */ }
             }
-            catch { }
         }
 
-        public static void Install(
-            string targetDir,
-            bool createDesktopShortcut,
-            bool registerVideoFormats,
-            Action<double, string> reportProgress,
-            bool isZh)
+        public static bool VideoFormatsRegistered()
         {
-            string selfExe = GetSelfExePath();
-            long payloadOff, payloadLen;
-            if (!TryFindPayload(selfExe, out payloadOff, out payloadLen))
-            {
-                throw new InvalidOperationException(isZh ? "安装包数据不完整或已损坏。" : "Installer payload is missing or corrupted.");
-            }
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications"))
+                return key != null && String.Equals(key.GetValue(RegAppName) as string, CapKey, StringComparison.OrdinalIgnoreCase);
+        }
 
-            reportProgress(0.04, isZh ? "正在检查运行中的实例…" : "Closing running instances…");
-            StopRunningInstances();
-            Thread.Sleep(150);
+        public static string DesktopLink
+        {
+            get { return System.IO.Path.Combine(SpecialFolder(Environment.SpecialFolder.DesktopDirectory), AppName + ".lnk"); }
+        }
 
-            Directory.CreateDirectory(targetDir);
+        public static string SpecialFolder(Environment.SpecialFolder name)
+        {
+#if REVIEW_SETUP
+            return SetupReview.Folder(name);
+#else
+            return Environment.GetFolderPath(name);
+#endif
+        }
 
-            // Clean old app/ directory if upgrading so stale DLLs never linger
-            string appDir = System.IO.Path.Combine(targetDir, "app");
-            if (Directory.Exists(appDir))
-            {
-                try { Directory.Delete(appDir, true); } catch { }
-            }
-
-            reportProgress(0.08, isZh ? "正在解压程序文件…" : "Extracting application files…");
-
-            long totalUncompressed = 0;
-            using (var fs = new FileStream(selfExe, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var sub = new SubStream(fs, payloadOff, payloadLen))
-            using (var zip = new ZipArchive(sub, ZipArchiveMode.Read))
-            {
-                foreach (var entry in zip.Entries) totalUncompressed += entry.Length;
-                if (totalUncompressed <= 0) totalUncompressed = 1;
-
-                long extracted = 0;
-                byte[] buf = new byte[65536];
-                foreach (var entry in zip.Entries)
-                {
-                    string rel = entry.FullName.Replace('/', '\\');
-                    if (rel.StartsWith("PlainFrame\\", StringComparison.OrdinalIgnoreCase))
-                    {
-                        rel = rel.Substring("PlainFrame\\".Length);
-                    }
-                    if (string.IsNullOrEmpty(rel)) continue;
-
-                    string outPath = System.IO.Path.Combine(targetDir, rel);
-                    if (rel.EndsWith("\\", StringComparison.Ordinal))
-                    {
-                        Directory.CreateDirectory(outPath);
-                        continue;
-                    }
-
-                    string parent = System.IO.Path.GetDirectoryName(outPath);
-                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-
-                    using (var es = entry.Open())
-                    using (var os = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                    {
-                        long lastReported = extracted;
-                        int n;
-                        while ((n = es.Read(buf, 0, buf.Length)) > 0)
-                        {
-                            os.Write(buf, 0, n);
-                            extracted += n;
-                            if (extracted - lastReported >= 2 * 1024 * 1024)
-                            {
-                                lastReported = extracted;
-                                double liveFrac = 0.08 + 0.80 * Math.Min(1.0, (double)extracted / totalUncompressed);
-                                reportProgress(liveFrac, isZh ? "正在解压程序文件…" : "Extracting application files…");
-                            }
-                        }
-                    }
-
-                    double frac = 0.08 + 0.80 * Math.Min(1.0, (double)extracted / totalUncompressed);
-                    reportProgress(frac, isZh ? "正在解压程序文件…" : "Extracting application files…");
-                }
-            }
-
-            // Write 80KB Uninstall.exe (stub only, identical Win11 Acrylic UI!)
-            reportProgress(0.91, isZh ? "正在创建卸载程序与快捷方式…" : "Creating uninstaller & shortcuts…");
+        public static void Install(string targetDir, bool createDesktopShortcut, bool registerVideoFormats,
+                                   Action<double, string> reportProgress, bool isZh)
+        {
+            targetDir = SetupFiles.Normalize(targetDir);
+            long total = SetupFiles.Deploy(targetDir, false, reportProgress, isZh);
             string uninstExe = System.IO.Path.Combine(targetDir, "Uninstall.exe");
-            using (var src = new FileStream(selfExe, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var dst = new FileStream(uninstExe, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                byte[] buf = new byte[65536];
-                long remaining = payloadOff;
-                while (remaining > 0)
-                {
-                    int toRead = (int)Math.Min(buf.Length, remaining);
-                    int n = src.Read(buf, 0, toRead);
-                    if (n <= 0) break;
-                    dst.Write(buf, 0, n);
-                    remaining -= n;
-                }
-            }
-
             string appExe = System.IO.Path.Combine(targetDir, "app", "PlainFrame.exe");
             string iconIco = System.IO.Path.Combine(targetDir, "app", "icon.ico");
             string workDir = System.IO.Path.Combine(targetDir, "app");
-
-            // Start Menu shortcuts
-            string smDir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                AppName);
+            reportProgress(.92, isZh ? "正在创建快捷方式…" : "Creating shortcuts…");
+            string smDir = System.IO.Path.Combine(SpecialFolder(Environment.SpecialFolder.Programs), AppName);
             Native.CreateShortcut(System.IO.Path.Combine(smDir, AppName + ".lnk"), appExe, workDir, iconIco, AppName);
             Native.CreateShortcut(System.IO.Path.Combine(smDir, "Uninstall " + AppName + ".lnk"), uninstExe, targetDir, iconIco, "Uninstall " + AppName);
+            if (createDesktopShortcut) Native.CreateShortcut(DesktopLink, appExe, workDir, iconIco, AppName);
+            else Native.RemoveShortcut(DesktopLink, appExe);
 
-            // Optional Desktop shortcut
-            string desktopLnk = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                AppName + ".lnk");
-            if (createDesktopShortcut)
-            {
-                Native.CreateShortcut(desktopLnk, appExe, workDir, iconIco, AppName);
-            }
-            else if (File.Exists(desktopLnk))
-            {
-                try { File.Delete(desktopLnk); } catch { }
-            }
-
-            // 64-bit HKCU Registry entries (Apps & Features + optional 17-format Windows 11 Default Apps)
-            reportProgress(0.96, isZh ? "正在写入系统注册信息…" : "Registering application…");
-            WriteRegistry(targetDir, appExe, iconIco, uninstExe, totalUncompressed, registerVideoFormats);
-
-            reportProgress(1.0, isZh ? "安装完成" : "Complete");
+            reportProgress(.97, isZh ? "正在登记应用…" : "Registering application…");
+            WriteRegistry(targetDir, appExe, iconIco, uninstExe, total, registerVideoFormats);
+            reportProgress(1, isZh ? "安装完成" : "Installed");
         }
 
         public static void SilentUpdate(string targetDir, int waitPid, bool isPortable, bool relaunch, bool cleanupSelf)
         {
-            string selfExe = GetSelfExePath();
-            long payloadOff, payloadLen;
-            if (!TryFindPayload(selfExe, out payloadOff, out payloadLen))
-            {
-                throw new InvalidOperationException("Installer payload is missing or corrupted.");
-            }
-
+            targetDir = SetupFiles.Normalize(targetDir);
+            if (!IsAlreadyInstalled(targetDir)) throw new DirectoryNotFoundException(targetDir);
             if (waitPid > 0)
             {
                 try
                 {
-                    var parent = Process.GetProcessById(waitPid);
-                    if (!parent.HasExited) parent.WaitForExit(5000);
+                    using (var parent = Process.GetProcessById(waitPid))
+                        if (!parent.HasExited) parent.WaitForExit(5000);
                 }
-                catch { }
+                catch (ArgumentException) { }
             }
-
-            StopRunningInstances();
-            Thread.Sleep(220);
-
-            Directory.CreateDirectory(targetDir);
-
-            // Clean old app/ directory with short retries so transient file locks right after exit never abort update
-            string appDir = System.IO.Path.Combine(targetDir, "app");
-            if (Directory.Exists(appDir))
-            {
-                for (int attempt = 0; attempt < 8; attempt++)
-                {
-                    try
-                    {
-                        Directory.Delete(appDir, true);
-                        break;
-                    }
-                    catch
-                    {
-                        Thread.Sleep(200);
-                    }
-                }
-            }
-
-            long totalUncompressed = 0;
-            using (var fs = new FileStream(selfExe, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var sub = new SubStream(fs, payloadOff, payloadLen))
-            using (var zip = new ZipArchive(sub, ZipArchiveMode.Read))
-            {
-                foreach (var entry in zip.Entries) totalUncompressed += entry.Length;
-                if (totalUncompressed <= 0) totalUncompressed = 1;
-
-                byte[] buf = new byte[65536];
-                foreach (var entry in zip.Entries)
-                {
-                    string rel = entry.FullName.Replace('/', '\\');
-                    if (rel.StartsWith("PlainFrame\\", StringComparison.OrdinalIgnoreCase))
-                    {
-                        rel = rel.Substring("PlainFrame\\".Length);
-                    }
-                    if (string.IsNullOrEmpty(rel)) continue;
-
-                    string outPath = System.IO.Path.Combine(targetDir, rel);
-                    if (rel.EndsWith("\\", StringComparison.Ordinal))
-                    {
-                        Directory.CreateDirectory(outPath);
-                        continue;
-                    }
-
-                    string parent = System.IO.Path.GetDirectoryName(outPath);
-                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-
-                    for (int attempt = 0; attempt < 5; attempt++)
-                    {
-                        try
-                        {
-                            using (var es = entry.Open())
-                            using (var os = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                            {
-                                int n;
-                                while ((n = es.Read(buf, 0, buf.Length)) > 0)
-                                {
-                                    os.Write(buf, 0, n);
-                                }
-                            }
-                            break;
-                        }
-                        catch
-                        {
-                            if (attempt == 4) throw;
-                            Thread.Sleep(200);
-                        }
-                    }
-                }
-            }
-
+            long total = SetupFiles.Deploy(targetDir, isPortable, delegate { }, false);
             string appExe = System.IO.Path.Combine(targetDir, "app", "PlainFrame.exe");
-            string iconIco = System.IO.Path.Combine(targetDir, "app", "icon.ico");
-
             if (!isPortable)
             {
-                // Refresh 80KB Uninstall.exe stub and versioned HKCU registry entries without altering user's shortcuts
-                string uninstExe = System.IO.Path.Combine(targetDir, "Uninstall.exe");
-                using (var src = new FileStream(selfExe, FileMode.Open, FileAccess.Read, FileShare.Read))
-                using (var dst = new FileStream(uninstExe, FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    byte[] buf = new byte[65536];
-                    long remaining = payloadOff;
-                    while (remaining > 0)
-                    {
-                        int toRead = (int)Math.Min(buf.Length, remaining);
-                        int n = src.Read(buf, 0, toRead);
-                        if (n <= 0) break;
-                        dst.Write(buf, 0, n);
-                        remaining -= n;
-                    }
-                }
-
-                bool hadVideoReg = false;
-                try
-                {
-                    using (var ra = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications"))
-                    {
-                        if (ra != null && ra.GetValue(RegAppName) != null) hadVideoReg = true;
-                    }
-                }
-                catch { }
-
-                WriteRegistry(targetDir, appExe, iconIco, uninstExe, totalUncompressed, hadVideoReg);
+                string icon = System.IO.Path.Combine(targetDir, "app", "icon.ico");
+                string uninstall = System.IO.Path.Combine(targetDir, "Uninstall.exe");
+                WriteRegistry(targetDir, appExe, icon, uninstall, total, VideoFormatsRegistered());
             }
-
-            if (relaunch && File.Exists(appExe))
+            if (relaunch) Process.Start(new ProcessStartInfo(appExe)
             {
-                try
-                {
-                    Process.Start(new ProcessStartInfo(appExe)
-                    {
-                        WorkingDirectory = System.IO.Path.GetDirectoryName(appExe),
-                        UseShellExecute = true
-                    });
-                }
-                catch { }
-            }
-
-            if (cleanupSelf)
-            {
-                try
-                {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = "cmd.exe",
-                        Arguments = "/c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + selfExe + "\"",
-                        WindowStyle = ProcessWindowStyle.Hidden,
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    };
-                    Process.Start(psi);
-                }
-                catch { }
-            }
+                WorkingDirectory = System.IO.Path.GetDirectoryName(appExe),
+                UseShellExecute = true
+            });
+            if (cleanupSelf) SetupFiles.CleanOwnImageOnExit(false);
         }
 
         private static void WriteRegistry(string installDir, string appExe, string iconIco, string uninstExe, long sizeBytes, bool registerVideos)
@@ -610,7 +394,7 @@ namespace PlainFrameSetup
                 using (var cap = Registry.CurrentUser.CreateSubKey(CapKey))
                 {
                     cap.SetValue("ApplicationName", AppName);
-                    cap.SetValue("ApplicationDescription", "Minimal monochrome frosted-glass local video player");
+                    cap.SetValue("ApplicationDescription", "Minimal local video player");
                     cap.SetValue("ApplicationIcon", iconVal);
                     using (var fa = cap.CreateSubKey("FileAssociations"))
                     {
@@ -632,84 +416,61 @@ namespace PlainFrameSetup
 
                 Native.NotifyShellAssocChanged();
             }
+            else if (VideoFormatsRegistered()) RemoveAssociations();
         }
 
-        public static void Uninstall(string installDir, bool removePreferences)
+        public static void Uninstall(string installDir, bool removePreferences, Action<double, string> reportProgress, bool isZh)
         {
-            StopRunningInstances();
-            Thread.Sleep(200);
+            installDir = SetupFiles.Normalize(installDir);
+            SetupFiles.Remove(installDir, reportProgress, isZh);
+            reportProgress(.93, isZh ? "正在移除快捷方式…" : "Removing shortcuts…");
+            string appExe = System.IO.Path.Combine(installDir, "app", "PlainFrame.exe");
+            string uninst = System.IO.Path.Combine(installDir, "Uninstall.exe");
+            string menuDir = System.IO.Path.Combine(SpecialFolder(Environment.SpecialFolder.Programs), AppName);
+            Native.RemoveShortcut(DesktopLink, appExe);
+            Native.RemoveShortcut(System.IO.Path.Combine(menuDir, AppName + ".lnk"), appExe);
+            Native.RemoveShortcut(System.IO.Path.Combine(menuDir, "Uninstall " + AppName + ".lnk"), uninst);
+            SetupFiles.RemoveIfEmpty(menuDir);
 
-            // Remove shortcuts
-            string desktopLnk = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                AppName + ".lnk");
-            try { if (File.Exists(desktopLnk)) File.Delete(desktopLnk); } catch { }
-
-            string smDir = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                AppName);
-            try { if (Directory.Exists(smDir)) Directory.Delete(smDir, true); } catch { }
-
-            // Optionally remove user preferences (%APPDATA%\Plain Frame)
             if (removePreferences)
             {
-                string prefsDir = System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    AppName);
-                try { if (Directory.Exists(prefsDir)) Directory.Delete(prefsDir, true); } catch { }
-            }
-
-            // Remove 64-bit HKCU registry keys
-            try
-            {
-                using (var ra = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications", true))
+                string folder = System.IO.Path.Combine(SpecialFolder(Environment.SpecialFolder.ApplicationData), AppName);
+                if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
                 {
-                    if (ra != null) ra.DeleteValue(RegAppName, false);
+                    File.Delete(System.IO.Path.Combine(folder, "settings.json"));
+                    SetupFiles.RemoveIfEmpty(folder);
                 }
             }
-            catch { }
+            using (var app = Registry.CurrentUser.OpenSubKey(AppRegKey))
+            {
+                if (app != null && String.Equals(app.GetValue("InstallDir") as string, installDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    RemoveAssociations();
+                    TryDeleteSubKeyTree(UninstKey);
+                    TryDeleteSubKeyTree(AppRegKey);
+                }
+            }
+            reportProgress(1, isZh ? "卸载完成" : "Uninstalled");
+        }
 
-            TryDeleteSubKeyTree(UninstKey);
-            TryDeleteSubKeyTree(AppRegKey);
+        private static void RemoveAssociations()
+        {
+            using (var names = Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications", true))
+            {
+                if (names != null && String.Equals(names.GetValue(RegAppName) as string, CapKey, StringComparison.OrdinalIgnoreCase))
+                    names.DeleteValue(RegAppName, false);
+            }
+            TryDeleteSubKeyTree(CapKey);
             TryDeleteSubKeyTree(@"Software\Classes\" + ProgId);
             TryDeleteSubKeyTree(@"Software\Classes\Applications\PlainFrame.exe");
-
             foreach (string ext in MajorVideoExts)
             {
-                try
+                using (var open = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + ext + @"\OpenWithProgids", true))
                 {
-                    using (var owp = Registry.CurrentUser.OpenSubKey(@"Software\Classes\" + ext + @"\OpenWithProgids", true))
-                    {
-                        if (owp != null) owp.DeleteValue(ProgId, false);
-                    }
+                    if (open != null) open.DeleteValue(ProgId, false);
                 }
-                catch { }
             }
-
             Native.NotifyShellAssocChanged();
-
-            // Remove everything except Uninstall.exe right away, then schedule clean self-delete of installDir
-            if (!string.IsNullOrEmpty(installDir) && Directory.Exists(installDir))
-            {
-                string appDir = System.IO.Path.Combine(installDir, "app");
-                try { if (Directory.Exists(appDir)) Directory.Delete(appDir, true); } catch { }
-                string rootLauncher = System.IO.Path.Combine(installDir, "PlainFrame.exe");
-                try { if (File.Exists(rootLauncher)) File.Delete(rootLauncher); } catch { }
-
-                try
-                {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = "cmd.exe",
-                        Arguments = "/c ping 127.0.0.1 -n 2 >nul & rmdir /s /q \"" + installDir.TrimEnd('\\') + "\"",
-                        WindowStyle = ProcessWindowStyle.Hidden,
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    };
-                    Process.Start(psi);
-                }
-                catch { }
-            }
         }
 
         private static void TryDeleteSubKeyTree(string subKey)
@@ -720,1056 +481,345 @@ namespace PlainFrameSetup
 
     internal sealed class SetupWindow : Window
     {
-        private readonly bool _isZh;
-        private readonly bool _uninstallMode;
-        private readonly string _version;
-        private string _installDir;
+        private readonly Grid _view;
+        private readonly bool _zh;
+        private readonly bool _uninstall;
+        private string _location;
+        private bool _dark;
         private bool _busy;
-        private bool _registeredVideos;
+        private bool _complete;
+        private bool _failed;
+        private bool _formats;
+        private int _percent;
 
-        private Border _rootShell;
-        private Button _closeBtn;
-        private Grid _bodyHost;
+        private string TextFor(string chinese, string english) { return _zh ? chinese : english; }
+        internal T Get<T>(string name) where T : FrameworkElement { return (T)_view.FindName(name); }
+        private void Text(string name, string value) { Get<TextBlock>(name).Text = value; }
+        private void ShowPart(string name, bool show) { Get<FrameworkElement>(name).Visibility = show ? Visibility.Visible : Visibility.Collapsed; }
+        private static Color Colour(string value) { return (Color)ColorConverter.ConvertFromString(value); }
 
-        // Install page controls
-        private TextBox _pathBox;
-        private CheckBox _chkDesktop;
-        private CheckBox _chkAssoc;
-        private Button _installBtn;
-        private TextBlock _errText;
-
-        // Progress controls
-        private Grid _progTrack;
-        private Border _progFill;
-        private TextBlock _progPct;
-        private TextBlock _progStatus;
-
-        // Uninstall controls
-        private CheckBox _chkRemovePrefs;
-
-        public SetupWindow(bool uninstallMode)
+        public SetupWindow(bool uninstall)
         {
-            _isZh = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
-            _uninstallMode = uninstallMode;
-            _version = SetupEngine.GetAppVersion();
-            _installDir = uninstallMode
-                ? (System.IO.Path.GetDirectoryName(SetupEngine.GetSelfExePath()) ?? SetupEngine.GetDefaultInstallDir())
-                : SetupEngine.GetDefaultInstallDir();
-
-            Title = uninstallMode
-                ? (_isZh ? "卸载 Plain Frame" : "Uninstall Plain Frame")
-                : "Plain Frame";
-            Width = 448;
-            Height = uninstallMode ? 344 : 376;
+            _uninstall = uninstall;
+            _zh = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+            _location = uninstall ? System.IO.Path.GetDirectoryName(SetupEngine.GetSelfExePath()) : SetupEngine.GetDefaultInstallDir();
+            Title = uninstall ? TextFor("卸载 Plain Frame", "Uninstall Plain Frame") : TextFor("安装 Plain Frame", "Install Plain Frame");
+            Width = 506;
+            Height = 430;
             ResizeMode = ResizeMode.NoResize;
-            WindowStyle = WindowStyle.SingleBorderWindow;
+            WindowStyle = WindowStyle.None;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = Brushes.Transparent;
-            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
-            SnapsToDevicePixels = true;
             UseLayoutRounding = true;
+            SnapsToDevicePixels = true;
             TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
+            using (var input = Assembly.GetExecutingAssembly().GetManifestResourceStream("SetupView.xaml"))
+                _view = (Grid)XamlReader.Load(input);
+            Content = _view;
 
-            SourceInitialized += OnSourceInitialized;
-            BuildChrome();
-            if (_uninstallMode) ShowUninstallView();
-            else ShowInstallFormView();
+            SourceInitialized += delegate { SetFrame(); };
+            Loaded += delegate
+            {
+                Enter(Get<Grid>("Body"), 170, 6);
+                Enter(Get<Viewbox>("Mark"), 260, 9);
+            };
+            Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { e.Cancel = _busy; };
+            Closed += delegate
+            {
+                if (!_uninstall || !_complete) return;
+                try { SetupFiles.CleanOwnImageOnExit(true); }
+                catch (Exception ex) { Trace.WriteLine(ex); }
+            };
+            PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (!_busy && e.Key == Key.Escape) Close();
+            };
+            Get<Grid>("Caption").MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e)
+            {
+                if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+            };
+            Get<Button>("Close").Click += delegate { Close(); };
+            Get<Button>("Cancel").Click += delegate { Close(); };
+            Get<Button>("Tone").Click += delegate
+            {
+                SetPalette(!_dark);
+                Enter(Get<Viewbox>("Mark"), 180, 3);
+            };
+            Get<Button>("Browse").Click += Browse;
+            Get<Button>("Action").Click += ActionClick;
+            Get<Button>("Defaults").Click += delegate
+            {
+                try { Process.Start(new ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=" + SetupEngine.RegAppName) { UseShellExecute = true }); }
+                catch { try { Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true }); } catch { } }
+            };
+            Get<Button>("Close").ToolTip = TextFor("关闭", "Close");
+            Get<Button>("Tone").ToolTip = TextFor("切换明暗", "Switch appearance");
+            AutomationProperties.SetName(Get<Button>("Close"), TextFor("关闭", "Close"));
+            AutomationProperties.SetName(Get<Button>("Tone"), TextFor("切换明暗", "Switch appearance"));
+            AutomationProperties.SetName(Get<TextBox>("Folder"), TextFor("安装位置", "Installation folder"));
+            Get<Button>("Cancel").Content = TextFor("取消", "Cancel");
+            Get<Button>("Defaults").Content = TextFor("设置默认播放器  ↗", "Default apps  ↗");
+            Text("CaptionText", uninstall ? TextFor("卸载程序", "Uninstall") : TextFor("安装程序", "Setup"));
+            Text("Version", "v" + SetupEngine.GetAppVersion() + "     ·     Windows x64");
+            Text("Location", TextFor("安装位置", "Install location"));
+            Text("BrowseText", TextFor("更改", "Change"));
+            Get<CheckBox>("Desktop").Content = TextFor("创建桌面快捷方式", "Create a desktop shortcut");
+            Text("Register", String.Format(TextFor("注册 {0} 种视频格式", "Register {0} video formats"), SetupEngine.MajorVideoExts.Length));
+            Text("FormatHint", TextFor("可在系统设置中选为默认播放器", "You can choose Plain Frame in Default apps."));
+            Text("RemoveQuestion", TextFor("确定卸载 Plain Frame 吗？", "Uninstall Plain Frame?"));
+            Text("RemoveDetails", TextFor("将移除程序文件和快捷方式。视频与截图会保留。", "Removes application files and shortcuts. Videos and screenshots stay."));
+            Text("RemovePath", _location.Length > 52 ? System.IO.Path.GetPathRoot(_location) + "…\\" +
+                System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(_location)) + "\\" + System.IO.Path.GetFileName(_location) : _location);
+            Get<TextBlock>("RemovePath").ToolTip = _location;
+            Text("PurgeLabel", TextFor("同时删除偏好设置和续播记录", "Also delete settings and the last playback position"));
+            Get<CheckBox>("Purge").Checked += delegate { UpdatePurgeHint(); };
+            Get<CheckBox>("Purge").Unchecked += delegate { UpdatePurgeHint(); };
+            UpdatePurgeHint();
+            if (!uninstall)
+            {
+                long bytes = SetupFiles.PayloadSize();
+                Text("DiskSize", TextFor("约 ", "About ") + Math.Ceiling(bytes / 1048576d) + " MB");
+                var path = Get<TextBox>("Folder");
+                path.Text = _location;
+                path.ToolTip = _location;
+                path.TextChanged += delegate { _location = path.Text.Trim(); path.ToolTip = _location; UpdateAction(); };
+                if (SetupEngine.IsAlreadyInstalled(_location))
+                {
+                    Get<CheckBox>("Desktop").IsChecked = File.Exists(SetupEngine.DesktopLink);
+                    Get<CheckBox>("Formats").IsChecked = SetupEngine.VideoFormatsRegistered();
+                }
+            }
+            else Get<Viewbox>("Mark").Opacity = .72;
+            SetPalette(false);
+            ShowForm();
         }
 
-        private void OnSourceInitialized(object sender, EventArgs e)
+        private void SetFrame()
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
-
-            // Remove Win32 system menu / native close button while preserving Win11 rounded corners, shadow & Acrylic
-            int style = Native.GetWindowLong(hwnd, Native.GWL_STYLE);
-            Native.SetWindowLong(hwnd, Native.GWL_STYLE, style & ~Native.WS_SYSMENU);
-
-            var src = HwndSource.FromHwnd(hwnd);
-            if (src != null)
-            {
-                src.CompositionTarget.BackgroundColor = Color.FromArgb(0, 0, 0, 0);
-                src.AddHook(WndProc);
-            }
-
-            var margins = new Native.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-            Native.DwmExtendFrameIntoClientArea(hwnd, ref margins);
-
-            uint dark = 1;
-            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, 4);
-
+            if (hwnd == IntPtr.Zero) return;
+            uint dark = _dark ? 1u : 0u;
             uint round = Native.DWMWCP_ROUND;
+            uint border = _dark ? 0x00333635u : 0x00D8DAD7u;
+            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, 4);
             Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, 4);
-
-            uint border = 0x00464242;
             Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref border, 4);
-
-            uint noCap = Native.DWMWA_COLOR_NONE;
-            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_CAPTION_COLOR, ref noCap, 4);
-
-            uint acrylic = Native.DWMSBT_TRANSIENTWINDOW;
-            int hr = Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_SYSTEMBACKDROP_TYPE, ref acrylic, 4);
-            if (hr != 0)
-            {
-                _rootShell.Background = new SolidColorBrush(Color.FromArgb(245, 20, 22, 27));
-            }
-
-            Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_FRAMECHANGED);
         }
 
-        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        private void SetPalette(bool dark)
         {
-            if (msg == Native.WM_NCCALCSIZE && wParam != IntPtr.Zero)
+            _dark = dark;
+            _view.Resources["Ink"] = new SolidColorBrush(Colour(dark ? "#F4F5F1" : "#191D1B"));
+            _view.Resources["OnInk"] = new SolidColorBrush(Colour(dark ? "#191D1B" : "#F9F9F6"));
+            _view.Resources["Dim"] = new SolidColorBrush(Colour(dark ? "#B8BDB8" : "#606661"));
+            _view.Resources["Line"] = new SolidColorBrush(Colour(dark ? "#27FFFFFF" : "#22191D1B"));
+            _view.Resources["Soft"] = new SolidColorBrush(Colour(dark ? "#14FFFFFF" : "#0E191D1B"));
+            _view.Resources["Rail"] = new SolidColorBrush(Colour(dark ? "#60FFFFFF" : "#47191D1B"));
+            _view.Resources["Alert"] = new SolidColorBrush(Colour(dark ? "#EFAE9F" : "#953F32"));
+            _view.Resources["Stock"] = new LinearGradientBrush(Colour(dark ? "#262A27" : "#FBFBF8"), Colour(dark ? "#141715" : "#EEEEE9"), 36);
+            _view.Resources["Film"] = new LinearGradientBrush(new GradientStopCollection
             {
-                handled = true;
-                return IntPtr.Zero;
-            }
-            return IntPtr.Zero;
+                new GradientStop(Colour(dark ? "#7E897F" : "#A8B0A9"), 0),
+                new GradientStop(Colour(dark ? "#494F4B" : "#DBDED8"), .48),
+                new GradientStop(Colour(dark ? "#343935" : "#A4ABA5"), 1)
+            }, 72);
+            SetFrame();
         }
 
-        private void BuildChrome()
+        private static void Enter(FrameworkElement node, int ms, double offset)
         {
-            _rootShell = new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(156, 18, 20, 25))
-            };
+            var motion = new TranslateTransform();
+            node.RenderTransform = motion;
+            var duration = new Duration(TimeSpan.FromMilliseconds(ms));
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            motion.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(offset, 0, duration) { EasingFunction = ease });
+            node.BeginAnimation(OpacityProperty, new DoubleAnimation(.12, node.Opacity, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        }
 
-            var rootGrid = new Grid();
-            rootGrid.MouseLeftButtonDown += (s, e) =>
-            {
-                if (e.LeftButton == MouseButtonState.Pressed)
-                {
-                    try { DragMove(); } catch { }
-                }
-            };
+        private void UpdatePurgeHint()
+        {
+            bool purge = Get<CheckBox>("Purge").IsChecked == true;
+            var hint = Get<TextBlock>("PurgeHint");
+            hint.Text = purge ? TextFor("这些设置和播放进度将无法恢复。", "This removes your preferences and playback position permanently.")
+                : TextFor("默认保留，重新安装后可继续使用。", "Keep them for the next time you install Plain Frame.");
+            hint.SetResourceReference(TextBlock.ForegroundProperty, purge ? "Alert" : "Dim");
+        }
 
-            // Subtle optical top specular highlight
-            var topHighlight = new Border
-            {
-                Height = 1,
-                VerticalAlignment = VerticalAlignment.Top,
-                Background = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)),
-                IsHitTestVisible = false
-            };
-            rootGrid.Children.Add(topHighlight);
+        private void ShowForm()
+        {
+            _busy = _complete = _failed = false;
+            ShowPart("InstallPane", !_uninstall);
+            ShowPart("RemovePane", _uninstall);
+            ShowPart("StatusPane", false);
+            ShowPart("Defaults", false);
+            ShowPart("Cancel", true);
+            ShowPart("Actions", true);
+            ShowPart("ActionArrow", !_uninstall);
+            Get<Button>("Close").IsEnabled = true;
+            Get<Button>("Action").SetResourceReference(Control.BackgroundProperty, _uninstall ? "Alert" : "Ink");
+            UpdateAction();
+        }
 
-            // Minimal top-right close button with Win11 crimson hover
-            _closeBtn = CreateCloseButton();
-            _closeBtn.HorizontalAlignment = HorizontalAlignment.Right;
-            _closeBtn.VerticalAlignment = VerticalAlignment.Top;
-            _closeBtn.Click += (s, e) => { if (!_busy) Close(); };
-            Panel.SetZIndex(_closeBtn, 10);
-            rootGrid.Children.Add(_closeBtn);
+        private void UpdateAction()
+        {
+            bool update = !_uninstall && !String.IsNullOrWhiteSpace(_location) && SetupEngine.IsAlreadyInstalled(_location);
+            Text("ActionLabel", _uninstall ? TextFor("确认卸载", "Uninstall") :
+                update ? TextFor("更新安装", "Update") : TextFor("立即安装", "Install"));
+            Get<Button>("Action").IsEnabled = !String.IsNullOrWhiteSpace(_location);
+        }
 
-            var layout = new Grid { Margin = new Thickness(32, 0, 32, 24) };
-            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        private void Browse(object sender, RoutedEventArgs e)
+        {
+            using (var dialog = new System.Windows.Forms.FolderBrowserDialog())
+            {
+                dialog.Description = TextFor("选择 Plain Frame 的安装目录", "Choose the installation folder for Plain Frame");
+                if (Directory.Exists(_location)) dialog.SelectedPath = _location;
+                if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                string path = dialog.SelectedPath;
+                if (!String.Equals(System.IO.Path.GetFileName(path), SetupEngine.AppName, StringComparison.OrdinalIgnoreCase) &&
+                    !SetupEngine.IsAlreadyInstalled(path)) path = System.IO.Path.Combine(path, SetupEngine.AppName);
+                Get<TextBox>("Folder").Text = path;
+            }
+        }
 
-            // Unified Centered Brand Anchor (shared across all 4 states, matching Plain Frame home.png)
-            var header = new StackPanel
+        private void Progress(int percent, string label)
+        {
+            if (!_busy || percent < _percent) return;
+            _percent = percent;
+            Text("Message", label);
+            Text("Percent", percent.ToString(CultureInfo.InvariantCulture) + "%");
+            var fill = (ScaleTransform)Get<Border>("ProgressFill").RenderTransform;
+            fill.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(percent / 100d, TimeSpan.FromMilliseconds(125))
             {
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 24, 0, 14)
-            };
-
-            var emblemWrap = new Grid
-            {
-                Width = 56,
-                Height = 44,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 6)
-            };
-            var haloBrush = new RadialGradientBrush(
-                new GradientStopCollection
-                {
-                    new GradientStop(Color.FromArgb(28, 255, 255, 255), 0.0),
-                    new GradientStop(Color.FromArgb(8, 255, 255, 255), 0.55),
-                    new GradientStop(Color.FromArgb(0, 255, 255, 255), 1.0)
-                });
-            emblemWrap.Children.Add(new Ellipse
-            {
-                Width = 64,
-                Height = 64,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Fill = haloBrush,
-                IsHitTestVisible = false
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
             });
-            emblemWrap.Children.Add(CreatePrismLogo(36));
-            header.Children.Add(emblemWrap);
-
-            header.Children.Add(CreateTrackedBrandText());
-
-            header.Children.Add(new TextBlock
-            {
-                Text = _uninstallMode
-                    ? (_isZh ? "卸载程序 · v" + _version : "Uninstaller · v" + _version)
-                    : ("v" + _version),
-                FontSize = 11.5,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(98, 255, 255, 255)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 3, 0, 0)
-            });
-
-            Grid.SetRow(header, 0);
-            layout.Children.Add(header);
-
-            // Whisper-thin horizontal hairline divider
-            var headerRule = new Border
-            {
-                Height = 1,
-                Background = new SolidColorBrush(Color.FromArgb(19, 255, 255, 255))
-            };
-            Grid.SetRow(headerRule, 1);
-            layout.Children.Add(headerRule);
-
-            _bodyHost = new Grid();
-            Grid.SetRow(_bodyHost, 2);
-            layout.Children.Add(_bodyHost);
-
-            rootGrid.Children.Add(layout);
-            _rootShell.Child = rootGrid;
-            Content = _rootShell;
         }
 
-        private void ShowInstallFormView()
+        private void BeginWork()
         {
-            _bodyHost.Children.Clear();
-
-            var dock = new Grid { Margin = new Thickness(0, 16, 0, 0) };
-            dock.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            dock.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            var stack = new StackPanel();
-
-            // Install Location Label
-            stack.Children.Add(new TextBlock
-            {
-                Text = _isZh ? "安装位置" : "Install Location",
-                FontSize = 11.5,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(112, 255, 255, 255)),
-                Margin = new Thickness(0, 0, 0, 6)
-            });
-
-            // Single sleek frosted path bar (no nested double boxes)
-            var pathRow = new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(12, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Height = 36,
-                Padding = new Thickness(12, 0, 4, 0)
-            };
-            var pathGrid = new Grid();
-            pathGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            pathGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            pathGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            _pathBox = new TextBox
-            {
-                Text = _installDir,
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Foreground = new SolidColorBrush(Color.FromArgb(224, 255, 255, 255)),
-                CaretBrush = Brushes.White,
-                FontSize = 12.5,
-                FontWeight = FontWeights.Normal,
-                VerticalContentAlignment = VerticalAlignment.Center
-            };
-            _pathBox.TextChanged += (s, e) => RefreshInstallCtaLabel();
-            Grid.SetColumn(_pathBox, 0);
-            pathGrid.Children.Add(_pathBox);
-
-            var pathSep = new Border
-            {
-                Width = 1,
-                Height = 16,
-                Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 4, 0)
-            };
-            Grid.SetColumn(pathSep, 1);
-            pathGrid.Children.Add(pathSep);
-
-            var browseBtn = CreateGhostInlineButton(_isZh ? "更改" : "Browse");
-            browseBtn.Click += OnBrowseClick;
-            Grid.SetColumn(browseBtn, 2);
-            pathGrid.Children.Add(browseBtn);
-
-            pathRow.Child = pathGrid;
-            stack.Children.Add(pathRow);
-
-            // Hairline-separated option rows with monochrome pill switches (matching settings.jpg)
-            var optionsStack = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-
-            _chkDesktop = CreateMonochromeSwitch(true);
-            optionsStack.Children.Add(CreateOptionRow(
-                _isZh ? "创建桌面快捷方式" : "Create desktop shortcut",
-                null,
-                _chkDesktop,
-                true));
-
-            _chkAssoc = CreateMonochromeSwitch(true);
-            optionsStack.Children.Add(CreateOptionRow(
-                _isZh ? "注册主流视频格式" : "Register major video formats",
-                _isZh ? "MP4、MKV、MOV 等 17 种格式" : "MP4, MKV, MOV and 14 more formats",
-                _chkAssoc,
-                false));
-
-            stack.Children.Add(optionsStack);
-
-            _errText = new TextBlock
-            {
-                Text = "",
-                FontSize = 11.5,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(235, 248, 170, 168)),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 4, 0, 0),
-                Visibility = Visibility.Collapsed
-            };
-            stack.Children.Add(_errText);
-
-            Grid.SetRow(stack, 0);
-            dock.Children.Add(stack);
-
-            bool upgrading = SetupEngine.IsAlreadyInstalled(_installDir);
-            _installBtn = CreatePrimaryButton(
-                upgrading
-                    ? (_isZh ? "更新安装" : "Update")
-                    : (_isZh ? "立即安装" : "Install"));
-            _installBtn.Click += OnStartInstallClick;
-            Grid.SetRow(_installBtn, 1);
-            dock.Children.Add(_installBtn);
-
-            _bodyHost.Children.Add(dock);
-        }
-
-        private void RefreshInstallCtaLabel()
-        {
-            if (_installBtn == null || _pathBox == null) return;
-            string candidate = (_pathBox.Text ?? "").Trim();
-            bool upgrading = !string.IsNullOrEmpty(candidate) && SetupEngine.IsAlreadyInstalled(candidate);
-            _installBtn.Content = upgrading
-                ? (_isZh ? "更新安装" : "Update")
-                : (_isZh ? "立即安装" : "Install");
-        }
-
-        private void OnBrowseClick(object sender, RoutedEventArgs e)
-        {
-            using (var dlg = new System.Windows.Forms.FolderBrowserDialog())
-            {
-                dlg.Description = _isZh ? "选择 Plain Frame 安装目录" : "Choose Plain Frame installation folder";
-                dlg.SelectedPath = Directory.Exists(_pathBox.Text)
-                    ? _pathBox.Text
-                    : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
-                {
-                    string chosen = dlg.SelectedPath.TrimEnd('\\');
-                    if (!chosen.EndsWith("Plain Frame", StringComparison.OrdinalIgnoreCase) &&
-                        !chosen.EndsWith("PlainFrame", StringComparison.OrdinalIgnoreCase))
-                    {
-                        chosen = System.IO.Path.Combine(chosen, "Plain Frame");
-                    }
-                    _pathBox.Text = chosen;
-                }
-            }
-        }
-
-        private async void OnStartInstallClick(object sender, RoutedEventArgs e)
-        {
-            string dir = (_pathBox.Text ?? "").Trim();
-            if (string.IsNullOrEmpty(dir))
-            {
-                _errText.Text = _isZh ? "请选择有效的安装路径。" : "Please select a valid install path.";
-                _errText.Visibility = Visibility.Visible;
-                return;
-            }
-
-            _installDir = dir;
-            bool desktop = _chkDesktop.IsChecked == true;
-            _registeredVideos = _chkAssoc.IsChecked == true;
-
             _busy = true;
-            _closeBtn.IsEnabled = false;
-            _closeBtn.Opacity = 0.28;
-            ShowProgressView();
-
-            try
-            {
-                await Task.Run(() =>
-                {
-                    SetupEngine.Install(_installDir, desktop, _registeredVideos, (frac, msg) =>
-                    {
-                        Dispatcher.BeginInvoke(new Action(() =>
-                        {
-                            double pct = Math.Max(0, Math.Min(1, frac));
-                            double trackWidth = (_progTrack != null && _progTrack.ActualWidth > 0) ? _progTrack.ActualWidth : 384.0;
-                            _progFill.Width = trackWidth * pct;
-                            _progPct.Text = ((int)Math.Round(pct * 100)).ToString(CultureInfo.InvariantCulture) + "%";
-                            _progStatus.Text = msg;
-                        }));
-                    }, _isZh);
-                });
-
-                _busy = false;
-                _closeBtn.IsEnabled = true;
-                _closeBtn.Opacity = 1.0;
-                ShowDoneView();
-            }
-            catch (Exception ex)
-            {
-                _busy = false;
-                _closeBtn.IsEnabled = true;
-                _closeBtn.Opacity = 1.0;
-                ShowInstallFormView();
-                _errText.Text = (_isZh ? "安装失败：" : "Installation failed: ") + ex.Message;
-                _errText.Visibility = Visibility.Visible;
-            }
+            _percent = 0;
+            Get<Button>("Close").IsEnabled = false;
+            Text("State", _uninstall ? TextFor("正在卸载", "Uninstalling") : TextFor("正在安装", "Installing"));
+            foreach (var name in new[] { "InstallPane", "RemovePane", "DoneIcon", "Actions" }) ShowPart(name, false);
+            foreach (var name in new[] { "StatusPane", "Progress", "Percent" }) ShowPart(name, true);
+            var fill = (ScaleTransform)Get<Border>("ProgressFill").RenderTransform;
+            fill.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            fill.ScaleX = 0;
+            Progress(0, TextFor("正在准备…", "Getting ready…"));
+            Enter(Get<Grid>("StatusPane"), 180, 7);
         }
 
-        private void ShowProgressView()
+        private void FinishWork(Exception error)
         {
-            _bodyHost.Children.Clear();
-
-            var dock = new Grid { Margin = new Thickness(0, 16, 0, 0) };
-            dock.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            dock.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            var center = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-
-            var topRow = new Grid { Margin = new Thickness(0, 0, 0, 11) };
-            _progStatus = new TextBlock
+            _busy = false;
+            _failed = error != null;
+            _complete = !_failed;
+            Get<Button>("Close").IsEnabled = true;
+            Get<Button>("Action").SetResourceReference(Control.BackgroundProperty, "Ink");
+            ShowPart("Actions", true);
+            ShowPart("StatusPane", true);
+            ShowPart("Percent", false);
+            ShowPart("Progress", false);
+            ShowPart("DoneIcon", _complete);
+            ShowPart("ActionArrow", !_uninstall && _complete);
+            ShowPart("Cancel", !_uninstall || !_complete);
+            ShowPart("Defaults", _complete && !_uninstall && _formats);
+            Get<Button>("Cancel").Content = TextFor("关闭", "Close");
+            string details;
+            if (_failed)
             {
-                Text = _isZh ? "正在准备安装…" : "Preparing installation…",
-                FontSize = 13,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(224, 255, 255, 255)),
-                HorizontalAlignment = HorizontalAlignment.Left
-            };
-            _progPct = new TextBlock
+                Text("State", _uninstall ? TextFor("卸载未完成", "Uninstall incomplete") : TextFor("安装未完成", "Installation incomplete"));
+                Text("ActionLabel", TextFor("返回", "Back"));
+                details = error.GetBaseException().Message;
+            }
+            else if (_uninstall)
             {
-                Text = "0%",
-                FontSize = 12.5,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(136, 255, 255, 255)),
-                HorizontalAlignment = HorizontalAlignment.Right
-            };
-            topRow.Children.Add(_progStatus);
-            topRow.Children.Add(_progPct);
-            center.Children.Add(topRow);
-
-            _progTrack = new Grid { Height = 3 };
-            _progTrack.Children.Add(new Border
-            {
-                Height = 3,
-                CornerRadius = new CornerRadius(1.5),
-                Background = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255))
-            });
-            _progFill = new Border
-            {
-                Height = 3,
-                Width = 0,
-                HorizontalAlignment = HorizontalAlignment.Left,
-                CornerRadius = new CornerRadius(1.5),
-                Background = new SolidColorBrush(Color.FromArgb(236, 255, 255, 255))
-            };
-            _progTrack.Children.Add(_progFill);
-            center.Children.Add(_progTrack);
-
-            center.Children.Add(new TextBlock
-            {
-                Text = _installDir,
-                FontSize = 11.5,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(92, 255, 255, 255)),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 12, 0, 0)
-            });
-
-            Grid.SetRow(center, 0);
-            dock.Children.Add(center);
-
-            var footerNote = new TextBlock
-            {
-                Text = _isZh ? "正在写入文件，请稍候" : "Writing files, please wait",
-                FontSize = 11.5,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(78, 255, 255, 255)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 6)
-            };
-            Grid.SetRow(footerNote, 1);
-            dock.Children.Add(footerNote);
-
-            _bodyHost.Children.Add(dock);
-        }
-
-        private void ShowDoneView()
-        {
-            _bodyHost.Children.Clear();
-            var dock = new Grid { Margin = new Thickness(0, 16, 0, 0) };
-            dock.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            dock.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            var center = new StackPanel
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-
-            var checkCanvas = new Canvas { Width = 16, Height = 16 };
-            checkCanvas.Children.Add(new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M3.2,8.4 L6.5,11.6 L12.8,4.8"),
-                Stroke = new SolidColorBrush(Color.FromArgb(236, 255, 255, 255)),
-                StrokeThickness = 1.5,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                StrokeLineJoin = PenLineJoin.Round
-            });
-
-            var badge = new Border
-            {
-                Width = 40,
-                Height = 40,
-                CornerRadius = new CornerRadius(20),
-                Background = new SolidColorBrush(Color.FromArgb(14, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(41, 255, 255, 255)),
-                BorderThickness = new Thickness(1),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Child = checkCanvas
-            };
-            center.Children.Add(badge);
-
-            center.Children.Add(new TextBlock
-            {
-                Text = _isZh ? "安装完成" : "Installation Complete",
-                FontSize = 15,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(240, 255, 255, 255)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 12, 0, 6)
-            });
-
-            center.Children.Add(new TextBlock
-            {
-                Text = _registeredVideos
-                    ? (_isZh ? "已注册 17 种主流视频格式，可在系统设置中设为默认" : "17 video formats registered for Windows Default Apps")
-                    : _installDir,
-                FontSize = 11.5,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(115, 255, 255, 255)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                TextAlignment = TextAlignment.Center
-            });
-
-            Grid.SetRow(center, 0);
-            dock.Children.Add(center);
-
-            var btnRow = new Grid();
-            if (_registeredVideos)
-            {
-                btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-                btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-                var defBtn = CreateSecondaryButton(_isZh ? "设为默认播放器 ↗" : "Set as Default ↗", 38);
-                defBtn.Click += (s, e) =>
-                {
-                    try
-                    {
-                        Process.Start(new ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=" + SetupEngine.RegAppName) { UseShellExecute = true });
-                    }
-                    catch
-                    {
-                        try { Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true }); } catch { }
-                    }
-                };
-                Grid.SetColumn(defBtn, 0);
-                btnRow.Children.Add(defBtn);
-
-                var launchBtn = CreatePrimaryButton(_isZh ? "启动 Plain Frame" : "Launch Plain Frame");
-                launchBtn.Click += (s, e) => LaunchAndClose();
-                Grid.SetColumn(launchBtn, 2);
-                btnRow.Children.Add(launchBtn);
+                Text("State", TextFor("已卸载 Plain Frame", "Plain Frame uninstalled"));
+                Text("ActionLabel", TextFor("完成", "Done"));
+                details = Get<CheckBox>("Purge").IsChecked == true
+                    ? TextFor("偏好设置和续播记录已删除。视频与截图已保留。", "Settings and playback position removed. Videos and screenshots are untouched.")
+                    : TextFor("已保留偏好设置和续播记录，重新安装即可继续使用。", "Settings and playback position are saved for your next installation.");
             }
             else
             {
-                var launchBtn = CreatePrimaryButton(_isZh ? "启动 Plain Frame" : "Launch Plain Frame");
-                launchBtn.Click += (s, e) => LaunchAndClose();
-                btnRow.Children.Add(launchBtn);
+                Text("State", TextFor("安装完成", "Installation complete"));
+                Text("ActionLabel", TextFor("启动 Plain Frame", "Launch Plain Frame"));
+                details = _formats ? TextFor("现在可以打开视频，或将 Plain Frame 设为默认播放器。", "Open a video or choose Plain Frame as your default player.")
+                    : TextFor("打开视频或将文件拖入播放器，即可开始观看。", "Open a video or drag it into the player to start watching.");
             }
-
-            Grid.SetRow(btnRow, 1);
-            dock.Children.Add(btnRow);
-            _bodyHost.Children.Add(dock);
+            Text("Message", details);
+            Get<TextBlock>("Message").ToolTip = details;
+            Enter(Get<Grid>("StatusPane"), 180, 7);
+            Enter(Get<Grid>("Actions"), 200, 5);
+            Get<Button>("Action").Focus();
         }
 
-        private void LaunchAndClose()
+        private async void ActionClick(object sender, RoutedEventArgs e)
         {
-            string exe = System.IO.Path.Combine(_installDir, "app", "PlainFrame.exe");
-            if (File.Exists(exe))
+            if (_busy) return;
+            if (_complete)
             {
-                try
+                if (!_uninstall)
                 {
-                    Process.Start(new ProcessStartInfo(exe)
+                    try
                     {
-                        WorkingDirectory = System.IO.Path.GetDirectoryName(exe),
-                        UseShellExecute = true
-                    });
+                        string app = System.IO.Path.Combine(_location, "app");
+                        Process.Start(new ProcessStartInfo(System.IO.Path.Combine(app, "PlainFrame.exe"))
+                        {
+                            WorkingDirectory = app, UseShellExecute = true
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        Text("State", TextFor("启动失败", "Unable to launch"));
+                        ShowPart("DoneIcon", false);
+                        Text("Message", ex.Message);
+                        return;
+                    }
                 }
-                catch { }
-            }
-            Close();
-        }
-
-        private void ShowUninstallView()
-        {
-            _bodyHost.Children.Clear();
-            var dock = new Grid { Margin = new Thickness(0, 16, 0, 0) };
-            dock.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            dock.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            var stack = new StackPanel();
-
-            // Clean single-line description + quiet path
-            var summaryBlock = new Border
-            {
-                BorderBrush = new SolidColorBrush(Color.FromArgb(17, 255, 255, 255)),
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(0, 0, 0, 13)
-            };
-            var summaryStack = new StackPanel();
-            summaryStack.Children.Add(new TextBlock
-            {
-                Text = _isZh ? "将移除程序文件、快捷方式及视频格式关联" : "Removes program files, shortcuts, and video associations.",
-                FontSize = 13,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(224, 255, 255, 255))
-            });
-            summaryStack.Children.Add(new TextBlock
-            {
-                Text = _installDir,
-                FontSize = 11.5,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(92, 255, 255, 255)),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 4, 0, 0)
-            });
-            summaryBlock.Child = summaryStack;
-            stack.Children.Add(summaryBlock);
-
-            // Opt-in preference deletion toggle (OFF by default)
-            _chkRemovePrefs = CreateMonochromeSwitch(false);
-            TextBlock prefsHint;
-            Border prefsRow = CreateOptionRowWithHintRef(
-                _isZh ? "同时删除个人偏好设置" : "Also delete personal preferences",
-                _isZh ? "默认保留通透度、界面语言与窗口配置" : "Kept by default (frost, language & window layout)",
-                _chkRemovePrefs,
-                false,
-                out prefsHint);
-            prefsRow.Padding = new Thickness(0, 13, 0, 4);
-
-            RoutedEventHandler syncPrefsHint = (s, e) =>
-            {
-                bool on = _chkRemovePrefs.IsChecked == true;
-                if (on)
-                {
-                    prefsHint.Text = _isZh
-                        ? "将一并清除 %APPDATA%\\Plain Frame 下的全部配置"
-                        : "Will permanently remove %APPDATA%\\Plain Frame";
-                    prefsHint.Foreground = new SolidColorBrush(Color.FromArgb(200, 248, 198, 196));
-                }
-                else
-                {
-                    prefsHint.Text = _isZh
-                        ? "默认保留通透度、界面语言与窗口配置"
-                        : "Kept by default (frost, language & window layout)";
-                    prefsHint.Foreground = new SolidColorBrush(Color.FromArgb(98, 255, 255, 255));
-                }
-            };
-            _chkRemovePrefs.Checked += syncPrefsHint;
-            _chkRemovePrefs.Unchecked += syncPrefsHint;
-
-            stack.Children.Add(prefsRow);
-
-            Grid.SetRow(stack, 0);
-            dock.Children.Add(stack);
-
-            var btnRow = new Grid();
-            btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-            btnRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            var cancelBtn = CreateSecondaryButton(_isZh ? "取消" : "Cancel", 38);
-            cancelBtn.Click += (s, e) => Close();
-            Grid.SetColumn(cancelBtn, 0);
-            btnRow.Children.Add(cancelBtn);
-
-            var uninstBtn = CreateDangerButton(_isZh ? "确认卸载" : "Uninstall", 38);
-            uninstBtn.Click += async (s, e) =>
-            {
-                bool removePrefs = _chkRemovePrefs.IsChecked == true;
-                _busy = true;
-                _closeBtn.IsEnabled = false;
-                _closeBtn.Opacity = 0.28;
-                prefsRow.IsEnabled = false;
-                prefsRow.Opacity = 0.55;
-                uninstBtn.IsEnabled = false;
-                cancelBtn.IsEnabled = false;
-                uninstBtn.Content = _isZh ? "正在卸载…" : "Uninstalling…";
-                await Task.Run(() => SetupEngine.Uninstall(_installDir, removePrefs));
-                _busy = false;
                 Close();
-            };
-            Grid.SetColumn(uninstBtn, 2);
-            btnRow.Children.Add(uninstBtn);
-
-            Grid.SetRow(btnRow, 1);
-            dock.Children.Add(btnRow);
-            _bodyHost.Children.Add(dock);
-        }
-
-        // ---- Minimalist Monochrome Visual Primitives ----
-
-        private static UIElement CreateTrackedBrandText()
-        {
-            const string brand = "PLAIN FRAME";
-            var sp = new StackPanel
+                return;
+            }
+            if (_failed)
             {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-            var font = new FontFamily("Segoe UI Variable Display, Segoe UI");
-            var fg = new SolidColorBrush(Color.FromArgb(236, 255, 255, 255));
+                Get<Button>("Cancel").Content = TextFor("取消", "Cancel");
+                Get<TextBlock>("Message").ToolTip = null;
+                ShowForm();
+                Enter(Get<Grid>("Body"), 165, 6);
+                return;
+            }
 
-            for (int i = 0; i < brand.Length; i++)
+            bool desktop = Get<CheckBox>("Desktop").IsChecked == true;
+            _formats = Get<CheckBox>("Formats").IsChecked == true;
+            bool purge = Get<CheckBox>("Purge").IsChecked == true;
+            BeginWork();
+            try
             {
-                char ch = brand[i];
-                if (ch == ' ') continue;
-                bool beforeSpace = (i + 1 < brand.Length && brand[i + 1] == ' ');
-                bool isLast = (i == brand.Length - 1);
-                double rightGap = isLast ? 0 : (beforeSpace ? 10.0 : 3.5);
-                sp.Children.Add(new TextBlock
+                _location = SetupFiles.Normalize(_location);
+                int previous = -1;
+                string lastMessage = null;
+                Action<double, string> report = delegate(double fraction, string label)
                 {
-                    Text = ch.ToString(),
-                    FontFamily = font,
-                    FontSize = 13.5,
-                    FontWeight = FontWeights.Light,
-                    Foreground = fg,
-                    Margin = new Thickness(0, 0, rightGap, 0)
-                });
-            }
-            return sp;
-        }
-
-        private static Viewbox CreatePrismLogo(double size)
-        {
-            var canvas = new Canvas { Width = 128, Height = 128 };
-            var p1 = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M36,30 C36,21 46,18 53,23 L53,105 C46,110 36,107 36,98 Z"),
-                Fill = new LinearGradientBrush(Color.FromRgb(114, 114, 124), Color.FromRgb(168, 168, 178), new Point(0, 0), new Point(0, 1))
-            };
-            var p2 = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M38,100 C43,107 51,108 58,103 L101,76 C108,71 107,60 99,59 L46,89 Z"),
-                Fill = new LinearGradientBrush(Color.FromRgb(218, 219, 226), Color.FromRgb(136, 136, 148), new Point(0, 1), new Point(1, 0))
-            };
-            var p3 = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M38,28 C43,21 51,20 58,25 L101,52 C109,57 109,69 100,74 L88,66 L47,39 Z"),
-                Fill = new LinearGradientBrush(Colors.White, Color.FromRgb(198, 198, 208), new Point(0, 0), new Point(1, 0.6))
-            };
-            canvas.Children.Add(p1);
-            canvas.Children.Add(p2);
-            canvas.Children.Add(p3);
-            return new Viewbox { Width = size, Height = size, Child = canvas };
-        }
-
-        private static Button CreateCloseButton()
-        {
-            var btn = new Button
-            {
-                Width = 42,
-                Height = 32,
-                Background = Brushes.Transparent,
-                Foreground = new SolidColorBrush(Color.FromArgb(145, 255, 255, 255)),
-                BorderThickness = new Thickness(0),
-                Cursor = Cursors.Hand,
-                Focusable = false
-            };
-
-            var tpl = new ControlTemplate(typeof(Button));
-            var bd = new FrameworkElementFactory(typeof(Border));
-            bd.Name = "bd";
-            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
-            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(0, 7, 0, 0));
-
-            var xPath = new FrameworkElementFactory(typeof(System.Windows.Shapes.Path));
-            xPath.Name = "xpath";
-            xPath.SetValue(System.Windows.Shapes.Path.DataProperty, Geometry.Parse("M1,1 L9,9 M9,1 L1,9"));
-            xPath.SetValue(System.Windows.Shapes.Path.WidthProperty, 10.0);
-            xPath.SetValue(System.Windows.Shapes.Path.HeightProperty, 10.0);
-            xPath.SetValue(System.Windows.Shapes.Path.StrokeProperty, new TemplateBindingExtension(Button.ForegroundProperty));
-            xPath.SetValue(System.Windows.Shapes.Path.StrokeThicknessProperty, 1.15);
-            xPath.SetValue(System.Windows.Shapes.Path.StrokeStartLineCapProperty, PenLineCap.Round);
-            xPath.SetValue(System.Windows.Shapes.Path.StrokeEndLineCapProperty, PenLineCap.Round);
-            xPath.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-            xPath.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-            bd.AppendChild(xPath);
-            tpl.VisualTree = bd;
-
-            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(224, 196, 43, 28)), "bd"));
-            hover.Setters.Add(new Setter(Button.ForegroundProperty, Brushes.White));
-            tpl.Triggers.Add(hover);
-
-            btn.Template = tpl;
-            return btn;
-        }
-
-        private static Button CreateGhostInlineButton(string text)
-        {
-            var btn = CreateStyledButton(
-                text,
-                28,
-                4,
-                Color.FromArgb(0, 255, 255, 255),
-                Color.FromArgb(20, 255, 255, 255),
-                Color.FromArgb(12, 255, 255, 255),
-                Color.FromArgb(158, 255, 255, 255),
-                Color.FromArgb(245, 255, 255, 255),
-                Color.FromArgb(0, 255, 255, 255),
-                Color.FromArgb(0, 255, 255, 255),
-                12.0,
-                new Thickness(10, 0, 10, 0));
-            btn.Focusable = false;
-            return btn;
-        }
-
-        private static Button CreatePrimaryButton(string text)
-        {
-            return CreateStyledButton(
-                text,
-                38,
-                6,
-                Color.FromArgb(235, 242, 242, 246),
-                Color.FromArgb(255, 255, 255, 255),
-                Color.FromArgb(215, 232, 232, 238),
-                Color.FromArgb(255, 17, 19, 23),
-                Color.FromArgb(255, 17, 19, 23),
-                Color.FromArgb(165, 255, 255, 255),
-                Color.FromArgb(220, 255, 255, 255),
-                13.0,
-                new Thickness(14, 0, 14, 0));
-        }
-
-        private static Button CreateSecondaryButton(string text, double height)
-        {
-            return CreateStyledButton(
-                text,
-                height,
-                6,
-                Color.FromArgb(17, 255, 255, 255),
-                Color.FromArgb(29, 255, 255, 255),
-                Color.FromArgb(13, 255, 255, 255),
-                Color.FromArgb(220, 255, 255, 255),
-                Color.FromArgb(255, 255, 255, 255),
-                Color.FromArgb(32, 255, 255, 255),
-                Color.FromArgb(52, 255, 255, 255),
-                13.0,
-                new Thickness(14, 0, 14, 0));
-        }
-
-        private static Button CreateDangerButton(string text, double height)
-        {
-            return CreateStyledButton(
-                text,
-                height,
-                6,
-                Color.FromArgb(62, 196, 64, 58),
-                Color.FromArgb(219, 196, 56, 50),
-                Color.FromArgb(185, 168, 44, 38),
-                Color.FromArgb(255, 248, 200, 198),
-                Color.FromArgb(255, 255, 255, 255),
-                Color.FromArgb(92, 242, 118, 114),
-                Color.FromArgb(140, 255, 138, 134),
-                13.0,
-                new Thickness(14, 0, 14, 0));
-        }
-
-        private static Button CreateStyledButton(
-            string text, double height, double cornerRadius,
-            Color bg, Color hoverBg, Color pressBg,
-            Color fg, Color hoverFg,
-            Color borderCol, Color hoverBorderCol,
-            double fontSize, Thickness padding)
-        {
-            var btn = new Button
-            {
-                Content = text,
-                Height = height,
-                FontSize = fontSize,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(fg),
-                Background = new SolidColorBrush(bg),
-                BorderBrush = new SolidColorBrush(borderCol),
-                BorderThickness = new Thickness(borderCol.A > 0 ? 1 : 0),
-                Cursor = Cursors.Hand,
-                Padding = padding
-            };
-
-            var tpl = new ControlTemplate(typeof(Button));
-            var bd = new FrameworkElementFactory(typeof(Border));
-            bd.Name = "bd";
-            bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Button.BackgroundProperty));
-            bd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Button.BorderBrushProperty));
-            bd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(Button.BorderThicknessProperty));
-            bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(cornerRadius));
-            bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Button.PaddingProperty));
-
-            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-            cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            bd.AppendChild(cp);
-            tpl.VisualTree = bd;
-
-            var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(hoverBg), "bd"));
-            if (hoverBorderCol.A > 0)
-            {
-                hover.Setters.Add(new Setter(Border.BorderBrushProperty, new SolidColorBrush(hoverBorderCol), "bd"));
-            }
-            if (hoverFg != fg)
-            {
-                hover.Setters.Add(new Setter(Button.ForegroundProperty, new SolidColorBrush(hoverFg)));
-            }
-            tpl.Triggers.Add(hover);
-
-            var press = new Trigger { Property = Button.IsPressedProperty, Value = true };
-            press.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(pressBg), "bd"));
-            tpl.Triggers.Add(press);
-
-            btn.Template = tpl;
-            return btn;
-        }
-
-        private static Border CreateOptionRow(string title, string subtitle, CheckBox toggle, bool bottomDivider)
-        {
-            TextBlock ignored;
-            return CreateOptionRowWithHintRef(title, subtitle, toggle, bottomDivider, out ignored);
-        }
-
-        private static Border CreateOptionRowWithHintRef(
-            string title, string subtitle, CheckBox toggle, bool bottomDivider, out TextBlock hintRef)
-        {
-            hintRef = null;
-            var rowBorder = new Border
-            {
-                Background = Brushes.Transparent,
-                BorderBrush = new SolidColorBrush(Color.FromArgb(17, 255, 255, 255)),
-                BorderThickness = new Thickness(0, 0, 0, bottomDivider ? 1 : 0),
-                Padding = new Thickness(0, 11, 0, 11),
-                Cursor = Cursors.Hand
-            };
-
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var labelStack = new StackPanel
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 16, 0)
-            };
-            labelStack.Children.Add(new TextBlock
-            {
-                Text = title,
-                FontSize = 13,
-                FontWeight = FontWeights.Normal,
-                Foreground = new SolidColorBrush(Color.FromArgb(224, 255, 255, 255))
-            });
-            if (!string.IsNullOrEmpty(subtitle))
-            {
-                hintRef = new TextBlock
-                {
-                    Text = subtitle,
-                    FontSize = 11.5,
-                    FontWeight = FontWeights.Normal,
-                    Foreground = new SolidColorBrush(Color.FromArgb(98, 255, 255, 255)),
-                    Margin = new Thickness(0, 2, 0, 0)
+                    int percent = Math.Max(0, Math.Min(100, (int)Math.Floor(fraction * 100)));
+                    if (percent == previous && lastMessage == label) return;
+                    previous = percent;
+                    lastMessage = label;
+                    Dispatcher.BeginInvoke(new Action(delegate { Progress(percent, label); }));
                 };
-                labelStack.Children.Add(hintRef);
+                await Task.Run(delegate
+                {
+                    if (_uninstall) SetupEngine.Uninstall(_location, purge, report, _zh);
+                    else SetupEngine.Install(_location, desktop, _formats, report, _zh);
+                });
+                await Task.Delay(165);
+                FinishWork(null);
             }
-            Grid.SetColumn(labelStack, 0);
-            grid.Children.Add(labelStack);
-
-            toggle.IsHitTestVisible = false;
-            toggle.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(toggle, 1);
-            grid.Children.Add(toggle);
-
-            rowBorder.Child = grid;
-            rowBorder.MouseLeftButtonDown += (s, e) =>
-            {
-                toggle.IsChecked = !(toggle.IsChecked == true);
-                e.Handled = true;
-            };
-
-            return rowBorder;
-        }
-
-        private static CheckBox CreateMonochromeSwitch(bool isChecked)
-        {
-            var cb = new CheckBox
-            {
-                IsChecked = isChecked,
-                Width = 34,
-                Height = 18,
-                Focusable = false,
-                Cursor = Cursors.Hand
-            };
-
-            var tpl = new ControlTemplate(typeof(CheckBox));
-            var track = new FrameworkElementFactory(typeof(Border));
-            track.Name = "track";
-            track.SetValue(Border.WidthProperty, 34.0);
-            track.SetValue(Border.HeightProperty, 18.0);
-            track.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
-            track.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(31, 255, 255, 255)));
-            track.SetValue(Border.BorderBrushProperty, new SolidColorBrush(Color.FromArgb(36, 255, 255, 255)));
-            track.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-            track.SetValue(Border.PaddingProperty, new Thickness(2));
-
-            var thumb = new FrameworkElementFactory(typeof(Border));
-            thumb.Name = "thumb";
-            thumb.SetValue(Border.WidthProperty, 12.0);
-            thumb.SetValue(Border.HeightProperty, 12.0);
-            thumb.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
-            thumb.SetValue(Border.HorizontalAlignmentProperty, HorizontalAlignment.Left);
-            thumb.SetValue(Border.VerticalAlignmentProperty, VerticalAlignment.Center);
-            thumb.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(143, 255, 255, 255)));
-
-            track.AppendChild(thumb);
-            tpl.VisualTree = track;
-
-            var checkedTrig = new Trigger { Property = CheckBox.IsCheckedProperty, Value = true };
-            checkedTrig.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(230, 238, 238, 242)), "track"));
-            checkedTrig.Setters.Add(new Setter(Border.BorderBrushProperty, new SolidColorBrush(Color.FromArgb(242, 255, 255, 255)), "track"));
-            checkedTrig.Setters.Add(new Setter(Border.HorizontalAlignmentProperty, HorizontalAlignment.Right, "thumb"));
-            checkedTrig.Setters.Add(new Setter(Border.BackgroundProperty, new SolidColorBrush(Color.FromArgb(255, 20, 22, 26)), "thumb"));
-            tpl.Triggers.Add(checkedTrig);
-
-            cb.Template = tpl;
-            return cb;
+            catch (Exception ex) { FinishWork(ex); }
         }
     }
+
+
 
     internal static class Program
     {
@@ -1830,15 +880,25 @@ namespace PlainFrameSetup
 
             long pOff, pLen;
             bool hasPayload = SetupEngine.TryFindPayload(selfExe, out pOff, out pLen);
-            bool uninstallMode = hasUninstallFlag ||
-                                 exeName.IndexOf("uninstall", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                 !hasPayload;
+            bool uninstallMode = !hasPayload && String.Equals(exeName, "Uninstall.exe", StringComparison.OrdinalIgnoreCase);
+            if ((hasUninstallFlag && !uninstallMode) || (!hasPayload && !uninstallMode))
+            {
+                if (!silent) MessageBox.Show(CultureInfo.CurrentUICulture.Name.StartsWith("zh")
+                    ? "安装包不完整。请重新下载，或从安装目录运行 Uninstall.exe。"
+                    : "Download setup again or run Uninstall.exe in the installation folder.", "Plain Frame");
+                return 1;
+            }
 
             if (uninstallMode && silent)
             {
                 string dir = System.IO.Path.GetDirectoryName(selfExe) ?? SetupEngine.GetDefaultInstallDir();
-                SetupEngine.Uninstall(dir, purgeConfig);
-                return 0;
+                try
+                {
+                    SetupEngine.Uninstall(dir, purgeConfig, delegate { }, false);
+                    SetupFiles.CleanOwnImageOnExit(true);
+                    return 0;
+                }
+                catch { return 1; }
             }
 
             var app = new Application();

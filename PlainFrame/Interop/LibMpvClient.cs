@@ -160,6 +160,11 @@ public sealed class LibMpvClient : IDisposable
             SetOpt("force-seekable", "yes");
             SetOpt("demuxer-lavf-buffersize", "131072");
             SetOpt("sub-auto", "fuzzy");
+            SetOpt("sub-font", "Microsoft YaHei UI");
+            SetOpt("sub-border-size", "1.2");
+            SetOpt("sub-border-color", "#73000000");
+            SetOpt("sub-shadow-offset", "1.6");
+            SetOpt("sub-shadow-color", "#9A000000");
             SetOpt("volume-max", "100");
             SetOpt("volume", Math.Clamp(volume, 0, 100).ToString(CultureInfo.InvariantCulture));
             SetOpt("mute", mute ? "yes" : "no");

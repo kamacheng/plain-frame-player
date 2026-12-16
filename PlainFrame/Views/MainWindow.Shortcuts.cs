@@ -57,6 +57,14 @@ public sealed partial class MainWindow
         bool shift = IsModifierDown(VirtualKey.Shift);
         bool alt = IsModifierDown(VirtualKey.Menu);
 
+        bool inStrip = _rightOpen && _rightTab == RightPanelTab.Playlist && !_settingsOpen && !_menuOpen;
+        if (inStrip && alt && !ctrl && e.Key is VirtualKey.Left or VirtualKey.Right)
+        {
+            e.Handled = true;
+            if (!e.KeyStatus.WasKeyDown) ChangeHistory(e.Key == VirtualKey.Left ? -1 : 1);
+            return;
+        }
+
         // Ctrl combinations
         if (ctrl && !alt && !shift)
         {
@@ -90,7 +98,8 @@ public sealed partial class MainWindow
             {
                 e.Handled = true;
                 if (e.KeyStatus.WasKeyDown) return;
-                bool inActivePlaylist = _rightOpen && _rightTab == RightPanelTab.Playlist && IsViewingActivePlaylist();
+                if (inStrip && _browsing) return;
+                bool inActivePlaylist = inStrip;
                 int target = inActivePlaylist && _focusedPlaylistIndex >= 0 && _focusedPlaylistIndex < _playlist.Count
                     ? _focusedPlaylistIndex
                     : _playlistIndex;
@@ -108,6 +117,12 @@ public sealed partial class MainWindow
         // Holdable ArrowLeft / ArrowRight
         if (e.Key is VirtualKey.Right or VirtualKey.Left)
         {
+            if (inStrip)
+            {
+                e.Handled = true;
+                FocusFilm(e.Key == VirtualKey.Left ? -1 : 1);
+                return;
+            }
             if (!_hasMedia) return;
             e.Handled = true;
             if (e.KeyStatus.WasKeyDown) return;
@@ -129,49 +144,26 @@ public sealed partial class MainWindow
                 break;
 
             case VirtualKey.Up:
-                e.Handled = true;
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist && IsViewingActivePlaylist() && _playlist.Count > 0)
-                {
-                    _focusedPlaylistIndex = _focusedPlaylistIndex <= 0 ? 0 : _focusedPlaylistIndex - 1;
-                    RebuildPlaylistUi();
-                }
-                else
-                {
-                    VolumeBy(5);
-                }
-                break;
-
             case VirtualKey.Down:
                 e.Handled = true;
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist && IsViewingActivePlaylist() && _playlist.Count > 0)
-                {
-                    _focusedPlaylistIndex = _focusedPlaylistIndex < 0 ? 0 : Math.Min(_playlist.Count - 1, _focusedPlaylistIndex + 1);
-                    RebuildPlaylistUi();
-                }
-                else
-                {
-                    VolumeBy(-5);
-                }
+                int step = e.Key == VirtualKey.Up ? -1 : 1;
+                if (inStrip) FocusFilm(step);
+                else VolumeBy(-step * 5);
                 break;
 
             case VirtualKey.Enter:
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist && IsViewingActivePlaylist() &&
-                    _focusedPlaylistIndex >= 0 && _focusedPlaylistIndex < _playlist.Count)
+                if (inStrip)
                 {
                     e.Handled = true;
-                    LoadPlaylistItem(_focusedPlaylistIndex);
+                    if (!e.KeyStatus.WasKeyDown) ActivateFilm(_browsing ? _browseFocus : _focusedPlaylistIndex);
                 }
                 break;
 
             case VirtualKey.Back:
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist && !_settingsOpen && !_menuOpen)
+                if (inStrip)
                 {
-                    string? parentDir = GetParentBrowseTarget(_browseDir);
-                    if (parentDir is not null)
-                    {
-                        e.Handled = true;
-                        if (!e.KeyStatus.WasKeyDown) NavigateBrowseDir(parentDir);
-                    }
+                    e.Handled = true;
+                    if (!e.KeyStatus.WasKeyDown) GoToParent();
                 }
                 break;
 
@@ -179,7 +171,7 @@ public sealed partial class MainWindow
                 if ((_hasMedia || _rightOpen || GetValidLastOpenedDir() is not null) && !_settingsOpen && !_menuOpen)
                 {
                     e.Handled = true;
-                    if (!e.KeyStatus.WasKeyDown) ToggleRightPanel();
+                    if (!e.KeyStatus.WasKeyDown) ToggleRightPanel(RightPanelTab.Playlist);
                 }
                 break;
 
@@ -254,8 +246,12 @@ public sealed partial class MainWindow
     private void HandleEscape()
     {
         if (_menuOpen) { CloseContextMenu(); return; }
-        if (_sortMenuOpen) { CloseSortPopover(); return; }
+        if (AudioOptions.IsOpen) { AudioOptions.Hide(); return; }
+        if (SubOptions.IsOpen) { SubOptions.Hide(); return; }
+        if (OscSpeedBadge.Flyout.IsOpen) { OscSpeedBadge.Flyout.Hide(); return; }
+        if (SortMenu.IsOpen || MoreBtn.Flyout?.IsOpen == true) { CloseSortPopover(); return; }
         if (_settingsOpen) { SetSettingsOpen(false); return; }
+        if (_rightOpen && _rightTab == RightPanelTab.Playlist && _browsing && _hasMedia) { JumpBackToPlayingDir(); return; }
         if (_rightOpen) { SetRightOpen(false); return; }
         if (_isFullscreen) ToggleFullscreen();
     }

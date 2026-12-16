@@ -87,7 +87,7 @@ public sealed class OsdNotice
 public sealed class UpdateCheckResult
 {
     public string Status { get; init; } = "latest"; // latest | available | error
-    public string CurrentVersion { get; init; } = "0.3.0";
+    public required string CurrentVersion { get; init; }
     public string? LatestVersion { get; init; }
     public string? Url { get; init; }
     public string? SetupDownloadUrl { get; init; }

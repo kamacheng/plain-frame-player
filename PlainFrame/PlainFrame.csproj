@@ -5,9 +5,9 @@
     <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
     <RootNamespace>PlainFrame</RootNamespace>
     <AssemblyName>PlainFrame</AssemblyName>
-    <Version>0.3.3</Version>
-    <FileVersion>0.3.3.0</FileVersion>
-    <AssemblyVersion>0.3.3.0</AssemblyVersion>
+    <Version>0.4.0</Version>
+    <FileVersion>0.4.0.0</FileVersion>
+    <AssemblyVersion>0.4.0.0</AssemblyVersion>
     <Product>Plain Frame</Product>
     <Company>Plain Frame</Company>
     <ApplicationIcon>..\build\icon.ico</ApplicationIcon>
@@ -24,9 +24,19 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
+  <!-- Isolated, opt-in native UI verification. No test entry point or assets in shipped builds. -->
+  <PropertyGroup Condition="'$(ReviewUI)' == 'true'">
+    <DefineConstants>$(DefineConstants);REVIEW_UI</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ReviewUI)' == 'true'">
+    <Compile Include="..\tests\WinUiReview.cs" Link="WinUiReview.cs" />
+    <Compile Include="..\tests\MotionReview.cs" Link="MotionReview.cs" />
+  </ItemGroup>
+
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <PublishTrimmed>true</PublishTrimmed>
-    <TrimMode>partial</TrimMode>
+    <!-- The WinUI/WinRT and COM projection callbacks need a consistent managed runtime.
+         The release script prunes unused optional native subsystems separately. -->
+    <PublishTrimmed>false</PublishTrimmed>
     <DebuggerSupport>false</DebuggerSupport>
     <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
     <EventSourceSupport>false</EventSourceSupport>
@@ -37,16 +47,6 @@
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
   </PropertyGroup>
-
-  <ItemGroup Condition="'$(Configuration)' == 'Release'">
-    <!-- Preserve WinUI 3 / WinRT / Win2D projection assemblies intact to prevent E_NOINTERFACE (0x80004002)
-         on dynamic WinRT CCWs (IXamlMetadataProvider, SystemBackdrop, FileOpenPicker, Win2D), while still
-         fully trimming unused .NET 10 BCL assemblies. -->
-    <TrimmerRootAssembly Include="WinRT.Runtime" />
-    <TrimmerRootAssembly Include="Microsoft.WinUI" />
-    <TrimmerRootAssembly Include="Microsoft.Windows.SDK.NET" />
-    <TrimmerRootAssembly Include="Microsoft.Graphics.Canvas.Interop" />
-  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.*" />

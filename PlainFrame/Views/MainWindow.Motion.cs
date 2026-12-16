@@ -70,6 +70,7 @@ public sealed partial class MainWindow
     private static readonly double InvSwFreq = 1.0 / Stopwatch.Frequency;
     private bool _motionSubscribed;
 
+    private AnimChannel _animHome;
     private AnimChannel _animOsc;
     private AnimChannel _animSidebar;
     private AnimChannel _animSettings;
@@ -80,8 +81,6 @@ public sealed partial class MainWindow
     private AnimChannel _animVolHover;
     private AnimChannel _animFrostHover;
     private AnimChannel _animAdjust;
-    private AnimChannel _animSideTabX;
-    private AnimChannel _animSideTabW;
     private AnimChannel _animSetTabX;
     private AnimChannel _animSetTabW;
 
@@ -93,8 +92,6 @@ public sealed partial class MainWindow
     private void InitializeMotionSystem()
     {
         _animTitle.SetImmediate(1.0);
-        _animSideTabX.SetImmediate(12.0);
-        _animSideTabW.SetImmediate(52.0);
         _animSetTabX.SetImmediate(12.0);
         _animSetTabW.SetImmediate(44.0);
 
@@ -115,9 +112,9 @@ public sealed partial class MainWindow
     }
 
     private bool HasActiveAnimation() =>
-        _animOsc.Active || _animSidebar.Active || _animSettings.Active || _animMenu.Active ||
+        _animHome.Active || _animOsc.Active || _animSidebar.Active || _animSettings.Active || _animMenu.Active ||
         _animTitle.Active || _animOsd.Active || _animSeekHover.Active || _animVolHover.Active ||
-        _animFrostHover.Active || _animAdjust.Active || _animSideTabX.Active || _animSideTabW.Active ||
+        _animFrostHover.Active || _animAdjust.Active ||
         _animSetTabX.Active || _animSetTabW.Active;
 
     private void OnMotionFrame(object? sender, object e)
@@ -125,12 +122,18 @@ public sealed partial class MainWindow
         long now = Stopwatch.GetTimestamp();
         bool needBackdropSync = false;
 
-        // 1. Floating Bottom OSC Capsule (fade + subtle rise/sink, synced with Acrylic mask!)
+        if (_animHome.Step(now, InvSwFreq))
+        {
+            EmptyStatePanel.Opacity = _animHome.Current;
+            if (!_animHome.Active && _hasMedia) FinishHomeExit();
+        }
+
+        // Floating playback controls.
         if (_animOsc.Step(now, InvSwFreq))
         {
             double t = _animOsc.Current;
             OscOuterShadow.Opacity = t;
-            OscCapsuleTranslate.Y = (1.0 - t) * (_animOsc.Target > 0.5 ? 8.0 : 6.0);
+            OscCapsuleTranslate.Y = (1.0 - t) * 7;
             needBackdropSync = true;
             if (!_animOsc.Active && _animOsc.Target <= 0.001)
             {
@@ -139,14 +142,12 @@ public sealed partial class MainWindow
             }
         }
 
-        // 2. Right Media Sidebar (slide + fade + smooth OSC & Home re-centering, synced with Acrylic mask!)
+        // 2. Floating filmstrip and mixer, anchored to the lower edge.
         if (_animSidebar.Step(now, InvSwFreq))
         {
             double t = _animSidebar.Current;
             SidebarPanel.Opacity = t;
-            SidebarTranslate.X = (1.0 - t) * 28.0;
-            UpdateAdaptiveOscLayout();
-            UpdateAdaptiveHomeCentering();
+            SidebarTranslate.Y = (1.0 - t) * 13.0;
             needBackdropSync = true;
             if (!_animSidebar.Active && _animSidebar.Target <= 0.001)
             {
@@ -220,8 +221,7 @@ public sealed partial class MainWindow
             double h = 3.0 + 2.0 * t;
             SeekTrack.Height = h;
             SeekFill.Height = h;
-            SeekThumb.Opacity = t;
-            double s = 0.65 + 0.35 * t;
+            double s = 0.9 + 0.24 * t;
             SeekThumbScale.ScaleX = s;
             SeekThumbScale.ScaleY = s;
         }
@@ -255,7 +255,8 @@ public sealed partial class MainWindow
         {
             double t = _animAdjust.Current;
             AdjustChevronRotate.Angle = 90.0 * t;
-            AdjustBody.Opacity = t;
+            AdjustBody.MaxHeight = AvailableAdjustHeight() * t;
+            AdjustBody.Opacity = Math.Min(t * 1.15, 1);
             if (!_animAdjust.Active && _animAdjust.Target <= 0.001)
             {
                 AdjustBody.Visibility = Visibility.Collapsed;
@@ -263,8 +264,6 @@ public sealed partial class MainWindow
         }
 
         // 11. Sliding Tab Underline Indicators
-        if (_animSideTabX.Step(now, InvSwFreq)) SidebarTabPillX.X = _animSideTabX.Current;
-        if (_animSideTabW.Step(now, InvSwFreq)) SidebarTabPill.Width = Math.Max(8, _animSideTabW.Current);
         if (_animSetTabX.Step(now, InvSwFreq)) SettingsTabPillX.X = _animSetTabX.Current;
         if (_animSetTabW.Step(now, InvSwFreq)) SettingsTabPill.Width = Math.Max(8, _animSetTabW.Current);
 
@@ -278,32 +277,6 @@ public sealed partial class MainWindow
             CompositionTarget.Rendering -= OnMotionFrame;
             _motionSubscribed = false;
         }
-    }
-
-    private void AnimateSidebarTabPill(bool immediate = false)
-    {
-        Button targetBtn = _rightTab == Models.RightPanelTab.Playlist ? TabPlaylistBtn : TabTracksBtn;
-        if (targetBtn.ActualWidth < 1) return;
-        try
-        {
-            const double pad = 12.0;
-            double x = targetBtn.TransformToVisual(SidebarTabsHost).TransformPoint(new Point(0, 0)).X + pad;
-            double w = Math.Max(24.0, targetBtn.ActualWidth - pad * 2.0);
-            if (immediate)
-            {
-                _animSideTabX.SetImmediate(x);
-                _animSideTabW.SetImmediate(w);
-                SidebarTabPillX.X = x;
-                SidebarTabPill.Width = w;
-            }
-            else
-            {
-                _animSideTabX.AnimateTo(x, 180, easeOut: true);
-                _animSideTabW.AnimateTo(w, 180, easeOut: true);
-                EnsureMotionLoop();
-            }
-        }
-        catch { }
     }
 
     private void AnimateSettingsTabPill(bool immediate = false)
@@ -360,11 +333,13 @@ public sealed partial class MainWindow
     private void WinCloseBtn_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
         WinCloseBtn.Background = BrushCloseHover;
+        CaptionClose.Stroke = Bright;
     }
 
     private void WinCloseBtn_PointerExited(object sender, PointerRoutedEventArgs e)
     {
         WinCloseBtn.Background = BrushTransparent;
+        UpdateCaptionTone();
     }
 
     // ---- Fullscreen Auto-Hide Cursor (strictly ref-count balanced!) ----

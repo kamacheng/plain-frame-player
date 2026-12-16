@@ -1,0 +1,43 @@
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Width="128" Height="128">
+    <Grid.Resources>
+        <LinearGradientBrush x:Key="Stock" StartPoint="0,0" EndPoint="0.75,1">
+            <GradientStop Color="#FFFFFF" Offset="0" />
+            <GradientStop Color="#F6F6F1" Offset="0.52" />
+            <GradientStop Color="#E2E4DD" Offset="1" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="Film" StartPoint=".24,0" EndPoint=".72,1">
+            <GradientStop Color="#131715" Offset="0" />
+            <GradientStop Color="#313733" Offset=".45" />
+            <GradientStop Color="#191D1B" Offset=".62" />
+            <GradientStop Color="#101312" Offset="1" />
+        </LinearGradientBrush>
+    </Grid.Resources>
+    <Border CornerRadius="29" Margin="4,6,4,2" Background="#500F1512" />
+    <Border CornerRadius="29" Margin="4" Background="{StaticResource Stock}" BorderBrush="#BBC0BA" BorderThickness="1.5">
+        <Border CornerRadius="27.5" BorderThickness="1.8" BorderBrush="#CCFFFFFF" />
+    </Border>
+    <!-- Five optical bars stay legible in the Windows taskbar and echo the app's title glyph. -->
+    <Grid Width="80" Height="80" Margin="6,0,0,0">
+        <Grid.Resources>
+            <Style TargetType="Rectangle">
+                <Setter Property="Width" Value="11" />
+                <Setter Property="RadiusX" Value="4.5" />
+                <Setter Property="RadiusY" Value="4.5" />
+                <Setter Property="Fill" Value="{StaticResource Film}" />
+            </Style>
+        </Grid.Resources>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition />
+            <ColumnDefinition />
+            <ColumnDefinition />
+            <ColumnDefinition />
+            <ColumnDefinition />
+        </Grid.ColumnDefinitions>
+        <Rectangle Grid.Column="0" Height="75" />
+        <Rectangle Grid.Column="1" Height="71" />
+        <Rectangle Grid.Column="2" Height="54" />
+        <Rectangle Grid.Column="3" Height="37" />
+        <Rectangle Grid.Column="4" Height="20" />
+    </Grid>
+</Grid>

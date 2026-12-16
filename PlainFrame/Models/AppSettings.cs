@@ -5,6 +5,8 @@ namespace PlainFrame.Models;
 
 public sealed class UserSettings
 {
+    public bool DarkTheme { get; set; }
+    public bool RememberLastVideo { get; set; } = true;
     public int FrostStrength { get; set; } = 50;
     public double LongPressSpeed { get; set; } = 3.0;
     public string ScreenshotDir { get; set; } = "";
@@ -22,8 +24,16 @@ public sealed class WindowMemory
     public int Volume { get; set; } = 100;
     public bool Mute { get; set; }
     public string RepeatMode { get; set; } = "off"; // off | all | one
-    public int RightPanelWidth { get; set; } = 296;
+    public ResumePoint? LastVideo { get; set; }
     public string? LastOpenedDir { get; set; }
+}
+
+public sealed class ResumePoint
+{
+    public string Path { get; init; } = "";
+    public double Position { get; init; }
+    public double Duration { get; init; }
+    public long ModifiedTicks { get; init; }
 }
 
 public sealed class StoredData
@@ -43,8 +53,7 @@ internal sealed partial class AppSettingsJsonContext : JsonSerializerContext
 }
 
 /// <summary>
-/// Pure local & stateless by design: persists only preferences and window geometry/volume/repeat/sidebar width.
-/// NEVER records playback history or resume positions.
+/// The single local resume point is replaced on file changes and discarded when disabled.
 /// </summary>
 public sealed class SettingsStore
 {
@@ -56,7 +65,11 @@ public sealed class SettingsStore
 
     public SettingsStore()
     {
+#if REVIEW_UI
+        string appData = Path.Combine(Views.MainWindow.ReviewDirectory, "preferences");
+#else
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+#endif
         _filePath = Path.Combine(appData, "Plain Frame", "settings.json");
         _data = Load();
     }
@@ -95,13 +108,19 @@ public sealed class SettingsStore
     public void Save()
     {
         Sanitize(_data);
+        string pending = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             string? dir = Path.GetDirectoryName(_filePath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(_filePath, JsonSerializer.Serialize(_data, AppSettingsJsonContext.Default.StoredData));
+            // Never truncate the existing profile if the process exits during a checkpoint.
+            File.WriteAllText(pending, JsonSerializer.Serialize(_data, AppSettingsJsonContext.Default.StoredData));
+            File.Move(pending, _filePath, overwrite: true);
         }
-        catch { /* ignore transient I/O errors */ }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            try { File.Delete(pending); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     private StoredData Load()
@@ -138,7 +157,11 @@ public sealed class SettingsStore
         d.Window.Width = Math.Clamp(d.Window.Width, 380, 7680);
         d.Window.Height = Math.Clamp(d.Window.Height, 360, 4320);
         d.Window.Volume = Math.Clamp(d.Window.Volume, 0, 100);
-        d.Window.RightPanelWidth = Math.Clamp(d.Window.RightPanelWidth, 220, 480);
+        if (!d.Settings.RememberLastVideo || d.Window.LastVideo is not { } last ||
+            string.IsNullOrWhiteSpace(last.Path) || !Path.IsPathFullyQualified(last.Path) ||
+            !double.IsFinite(last.Position) || !double.IsFinite(last.Duration) ||
+            last.Position < 1 || last.Duration <= last.Position)
+            d.Window.LastVideo = null;
         if (d.Window.RepeatMode is not ("off" or "all" or "one")) d.Window.RepeatMode = "off";
         if (string.IsNullOrWhiteSpace(d.Window.LastOpenedDir)) d.Window.LastOpenedDir = null;
     }

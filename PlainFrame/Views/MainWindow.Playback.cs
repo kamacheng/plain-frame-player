@@ -97,6 +97,7 @@ public sealed partial class MainWindow
 
     private void WireMpvEvents()
     {
+        _mpv.FileLoaded += () => DispatcherQueue.TryEnqueue(OnMediaReady);
         _mpv.SwapChainChanged += ptr => DispatcherQueue.TryEnqueue(() => _videoHost.SetSwapChain(ptr));
 
         _mpv.PlaybackRestart += () => DispatcherQueue.TryEnqueue(() =>
@@ -113,6 +114,7 @@ public sealed partial class MainWindow
         {
             if (!paused && _isPaused && (_stepInFlight || Environment.TickCount64 < _stepGraceUntil)) return;
             _isPaused = paused;
+            if (paused && _mediaReady) SaveResumePoint();
             if (!paused) ClearFrameOsd();
             UpdatePlayPauseUi();
             UpdateSleepPrevention();
@@ -148,6 +150,9 @@ public sealed partial class MainWindow
                 _pendingSeekUntil = 0;
             }
             _timePos = pos;
+            if (_playingTile != null && _rightOpen && _duration > 0) _playingTile.SetProgress(pos / _duration);
+            if (_mediaReady && _store.Settings.RememberLastVideo && Environment.TickCount64 >= _nextCheckpoint)
+                SaveResumePoint();
             if (!_pointerScrubbing && _settleTarget.HasValue)
             {
                 if (Math.Abs(pos - _settleTarget.Value) < 2.5 || Environment.TickCount64 > _settleUntil)
@@ -167,12 +172,12 @@ public sealed partial class MainWindow
             if (_playlistIndex >= 0 && _playlistIndex < _playlist.Count && _playlist[_playlistIndex].Duration <= 0)
             {
                 _playlist[_playlistIndex].Duration = dur;
-                if (_sortMode == PlaylistSortMode.Duration)
+                if (_queueOrder.Mode == PlaylistSortMode.Duration)
                 {
                     SortPlaylistItems(_playlist, keepCurrentPath: _currentPath);
                     ResetShuffleBag();
                 }
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist && _showPlaylistDurations)
+                if (_rightOpen && _rightTab == RightPanelTab.Playlist)
                     RebuildPlaylistUi();
             }
             UpdateTimeDisplay();
@@ -193,16 +198,10 @@ public sealed partial class MainWindow
         _mpv.SpeedChanged += spd => DispatcherQueue.TryEnqueue(() =>
         {
             _speed = spd;
-            bool show = Math.Abs(spd - 1.0) > 0.01;
-            OscSpeedBadge.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            if (show) OscSpeedText.Text = $"{spd:0.##}×";
+            OscSpeedText.Text = $"{spd:0.##}×";
         });
 
-        _mpv.TrackListChanged += () => DispatcherQueue.TryEnqueue(() =>
-        {
-            _tracks = _mpv.ReadTrackList();
-            if (_rightOpen && _rightTab == RightPanelTab.Tracks) RebuildTracksUi();
-        });
+        _mpv.TrackListChanged += () => DispatcherQueue.TryEnqueue(ReadTracksFromPlayer);
 
         _mpv.AidChanged += id => DispatcherQueue.TryEnqueue(() =>
         {
@@ -239,6 +238,7 @@ public sealed partial class MainWindow
             _eofReached = eof;
             UpdateSleepPrevention();
             if (!eof || !_hasMedia) return;
+            ForgetResumePoint();
 
             StopBoost();
             if (_repeatMode == RepeatMode.One)
@@ -427,14 +427,6 @@ public sealed partial class MainWindow
         }
     }
 
-    private bool IsBrowsingPlayingDir() =>
-        _browseDir is not null &&
-        _playingDir is not null &&
-        string.Equals(_browseDir, _playingDir, StringComparison.OrdinalIgnoreCase);
-
-    private bool IsViewingActivePlaylist() =>
-        _browseDir is null || IsBrowsingPlayingDir();
-
     private static string? GetParentBrowseTarget(string? currentDir)
     {
         if (string.IsNullOrEmpty(currentDir) || currentDir == ThisPcSentinel) return null;
@@ -545,14 +537,14 @@ public sealed partial class MainWindow
         return items;
     }
 
-    private int ComparePlaylistItems(PlaylistItem a, PlaylistItem b)
+    private static int ComparePlaylistItems(PlaylistItem a, PlaylistItem b, PlaylistSortMode mode, bool ascending)
     {
         int cmp;
-        switch (_sortMode)
+        switch (mode)
         {
             case PlaylistSortMode.Modified:
                 cmp = a.ModifiedTicks.CompareTo(b.ModifiedTicks);
-                cmp = _sortAsc ? cmp : -cmp;
+                cmp = ascending ? cmp : -cmp;
                 break;
 
             case PlaylistSortMode.Duration:
@@ -560,12 +552,12 @@ public sealed partial class MainWindow
                 bool bHas = b.Duration > 0;
                 if (aHas != bHas) return aHas ? -1 : 1; // Unknown durations always stay at the bottom
                 cmp = a.Duration.CompareTo(b.Duration);
-                cmp = _sortAsc ? cmp : -cmp;
+                cmp = ascending ? cmp : -cmp;
                 break;
 
             default:
                 cmp = Win32Native.StrCmpLogicalW(a.Name, b.Name);
-                cmp = _sortAsc ? cmp : -cmp;
+                cmp = ascending ? cmp : -cmp;
                 return cmp;
         }
         return cmp != 0 ? cmp : Win32Native.StrCmpLogicalW(a.Name, b.Name);
@@ -573,7 +565,8 @@ public sealed partial class MainWindow
 
     private void SortPlaylistItems(List<PlaylistItem> list, string? keepCurrentPath = null)
     {
-        list.Sort(ComparePlaylistItems);
+        var order = ReferenceEquals(list, _browseVideos) ? _folderOrder : _queueOrder;
+        list.Sort((a, b) => ComparePlaylistItems(a, b, order.Mode, order.Ascending));
         if (!string.IsNullOrEmpty(keepCurrentPath) && ReferenceEquals(list, _playlist))
         {
             int newIdx = _playlist.FindIndex(p => string.Equals(p.Path, keepCurrentPath, StringComparison.OrdinalIgnoreCase));
@@ -631,9 +624,7 @@ public sealed partial class MainWindow
             }
 
             _playingDir = resolvedDir;
-            _browseDir = resolvedDir;
-            _browseVideos.Clear();
-            _browseFolders.Clear();
+            ResetBrowsing();
 
             int targetIdx = singleTarget is not null
                 ? Math.Max(0, _playlist.FindIndex(f => string.Equals(f.Path, singleTarget, StringComparison.OrdinalIgnoreCase)))
@@ -642,8 +633,7 @@ public sealed partial class MainWindow
             ResetShuffleBag();
             LoadPlaylistItem(targetIdx);
 
-            if (_browseDir is not null) StartBrowseFolderScanAsync(_browseDir);
-            if (_showPlaylistDurations) PopulateDisplayedDurationsAsync();
+            PopulateDisplayedDurationsAsync();
         }
         else
         {
@@ -667,170 +657,15 @@ public sealed partial class MainWindow
             string? commonDir = NormalizeDir(Path.GetDirectoryName(_playlist[0].Path));
             bool singleDir = commonDir is not null &&
                 _playlist.All(it => string.Equals(NormalizeDir(Path.GetDirectoryName(it.Path)), commonDir, StringComparison.OrdinalIgnoreCase));
-            if (!singleDir)
-            {
-                bool wasViewingPlaying = IsViewingActivePlaylist();
-                _playingDir = null;
-                if (wasViewingPlaying)
-                {
-                    _browseDir = null;
-                    _browseFolders.Clear();
-                    _browseVideos.Clear();
-                }
-            }
-            else if (_playingDir is null)
-            {
-                _playingDir = commonDir;
-                _browseDir = commonDir;
-                StartBrowseFolderScanAsync(commonDir!);
-            }
+            _playingDir = singleDir ? commonDir : null;
+            ResetBrowsing();
 
             SortPlaylistItems(_playlist, keepCurrentPath: _hasMedia ? _currentPath : null);
             ResetShuffleBag();
             if (wasEmpty) LoadPlaylistItem(0);
             else RebuildPlaylistUi();
-            if (_showPlaylistDurations) PopulateDisplayedDurationsAsync();
+            PopulateDisplayedDurationsAsync();
         }
-    }
-
-    private void NavigateBrowseDir(string targetDir, bool scrollToActive = false)
-    {
-        CloseSortPopover();
-        string? normalized = NormalizeDir(targetDir);
-        if (normalized is null) return;
-
-        _browseDir = normalized;
-        _browseFolders.Clear();
-        _browseVideos.Clear();
-
-        if (!scrollToActive)
-        {
-            PlaylistScroll.ChangeView(null, 0, null, disableAnimation: true);
-        }
-
-        if (_browseDir == ThisPcSentinel)
-        {
-            _browseScanId++; // cancel any pending subfolder scan
-            try
-            {
-                foreach (var drv in DriveInfo.GetDrives())
-                {
-                    if (!drv.IsReady) continue;
-                    string root = drv.RootDirectory.FullName;
-                    string letter = root.TrimEnd('\\');
-                    string vol = "";
-                    try { vol = drv.VolumeLabel ?? ""; } catch { }
-                    string label = string.IsNullOrWhiteSpace(vol)
-                        ? $"{T("pl.localDisk")} ({letter})"
-                        : $"{vol} ({letter})";
-                    _browseFolders.Add(new BrowseFolderItem
-                    {
-                        Path = root,
-                        Name = label,
-                        IsDrive = true
-                    });
-                }
-            }
-            catch { }
-
-            RebuildPlaylistUi();
-            return;
-        }
-
-        if (!IsBrowsingPlayingDir())
-        {
-            var scanned = ScanDirectoryVideos(_browseDir);
-            SortPlaylistItems(scanned);
-            _browseVideos.AddRange(scanned);
-        }
-
-        RebuildPlaylistUi();
-        if (scrollToActive && IsBrowsingPlayingDir())
-        {
-            ScrollActivePlaylistIntoView();
-        }
-
-        StartBrowseFolderScanAsync(_browseDir);
-        if (_showPlaylistDurations) PopulateDisplayedDurationsAsync();
-    }
-
-    private void JumpBackToPlayingDir()
-    {
-        if (!_hasMedia) return;
-        string? target = _playingDir ?? NormalizeDir(Path.GetDirectoryName(_currentPath));
-        if (target is null) return;
-        _playingDir = target;
-        NavigateBrowseDir(target, scrollToActive: true);
-    }
-
-    private void PlayBrowsedVideo(int browseIdx)
-    {
-        if (browseIdx < 0 || browseIdx >= _browseVideos.Count || _browseDir is null) return;
-        string clickedPath = _browseVideos[browseIdx].Path;
-
-        _playlist.Clear();
-        _playlist.AddRange(_browseVideos);
-        _browseVideos.Clear();
-        _playingDir = _browseDir;
-
-        int targetIdx = Math.Max(0, _playlist.FindIndex(p => string.Equals(p.Path, clickedPath, StringComparison.OrdinalIgnoreCase)));
-        _focusedPlaylistIndex = targetIdx;
-        ResetShuffleBag();
-        LoadPlaylistItem(targetIdx);
-        if (_showPlaylistDurations) PopulateDisplayedDurationsAsync();
-    }
-
-    private void StartBrowseFolderScanAsync(string dir)
-    {
-        if (string.IsNullOrEmpty(dir) || dir == ThisPcSentinel) return;
-        int scanId = ++_browseScanId;
-
-        _ = Task.Run(() =>
-        {
-            var found = new List<BrowseFolderItem>();
-            try
-            {
-                var rootDi = new DirectoryInfo(dir);
-                if (!rootDi.Exists) return;
-
-                var candidates = new List<DirectoryInfo>();
-                foreach (var child in rootDi.EnumerateDirectories())
-                {
-                    if (scanId != _browseScanId) return;
-                    if (ShouldSkipBrowseDirectory(child)) continue;
-                    candidates.Add(child);
-                }
-                candidates.Sort((a, b) => Win32Native.StrCmpLogicalW(a.Name, b.Name));
-
-                foreach (var child in candidates)
-                {
-                    if (scanId != _browseScanId) return;
-                    if (DirectoryContainsVideoFast(child.FullName, scanId, maxDepth: 3, budgetMs: 45))
-                    {
-                        found.Add(new BrowseFolderItem
-                        {
-                            Path = NormalizeDir(child.FullName) ?? child.FullName,
-                            Name = child.Name,
-                            IsDrive = false
-                        });
-                    }
-                }
-            }
-            catch { }
-
-            if (scanId != _browseScanId) return;
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (scanId != _browseScanId) return;
-                if (!string.Equals(_browseDir, dir, StringComparison.OrdinalIgnoreCase)) return;
-                _browseFolders.Clear();
-                _browseFolders.AddRange(found);
-                if (_rightOpen && _rightTab == RightPanelTab.Playlist)
-                {
-                    RebuildPlaylistUi();
-                }
-            });
-        });
     }
 
     private static bool ShouldSkipBrowseDirectory(DirectoryInfo di)
@@ -850,42 +685,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private bool DirectoryContainsVideoFast(string rootPath, int scanId, int maxDepth, int budgetMs)
-    {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var queue = new Queue<(string path, int depth)>();
-        queue.Enqueue((rootPath, 1));
-        int visited = 0;
-
-        while (queue.Count > 0)
-        {
-            if (scanId != _browseScanId) return false;
-            if (sw.ElapsedMilliseconds > budgetMs || ++visited > 200) return false;
-
-            var (cur, depth) = queue.Dequeue();
-            try
-            {
-                foreach (string file in Directory.EnumerateFiles(cur))
-                {
-                    if (IsVideoFile(file)) return true;
-                }
-
-                if (depth < maxDepth)
-                {
-                    var di = new DirectoryInfo(cur);
-                    foreach (var sub in di.EnumerateDirectories())
-                    {
-                        if (ShouldSkipBrowseDirectory(sub)) continue;
-                        queue.Enqueue((sub.FullName, depth + 1));
-                        if (queue.Count > 240) break;
-                    }
-                }
-            }
-            catch { /* skip inaccessible folders */ }
-        }
-        return false;
-    }
-
+    // Queue playback and lifecycle
     private void LoadPlaylistItem(int index)
     {
         if (index < 0 || index >= _playlist.Count) return;
@@ -900,6 +700,7 @@ public sealed partial class MainWindow
         _settleTarget = null;
 
         var item = _playlist[index];
+        BeginResumeSession(item);
         _playlistIndex = index;
         _focusedPlaylistIndex = index;
         _currentPath = item.Path;
@@ -930,11 +731,10 @@ public sealed partial class MainWindow
         _lastFittedPath = "";
         _lastFittedAspect = 0;
 
-        EmptyStatePanel.Opacity = 0;
-        EmptyStatePanel.Visibility = Visibility.Collapsed;
-        HomeSettingsBtn.Opacity = 0;
-        HomeSettingsBtn.Visibility = Visibility.Collapsed;
-        TitleText.Text = item.Name;
+        LeaveHome();
+        TitleText.Text = Path.GetFileNameWithoutExtension(item.Name);
+        UpdateCaptionTone();
+        SyncWindowFrameTheme();
         _backdrop.SetHomeVisible(false);
         _backdrop.ReapplyDwmTransparency();
         _videoHost.SetActive(true, _mainHwnd, _isFullscreen);
@@ -971,6 +771,8 @@ public sealed partial class MainWindow
         StopBoost();
         ClearFrameOsd();
         _stepPending.Clear();
+        SaveResumePoint();
+        _mediaReady = false;
         _hasMedia = false;
         _currentPath = "";
         _currentFilename = "";
@@ -987,10 +789,9 @@ public sealed partial class MainWindow
         _playlistIndex = -1;
         _focusedPlaylistIndex = -1;
         _playingDir = null;
-        _browseDir = null;
-        _browseFolders.Clear();
-        _browseVideos.Clear();
-        _browseScanId++;
+        ResetBrowsing();
+        PlaylistItems.ItemsSource = null;
+        _stripItems = [];
         _lastFittedPath = "";
         _lastFittedAspect = 0;
 
@@ -1004,15 +805,17 @@ public sealed partial class MainWindow
         HideOsc(immediate: true);
         CloseContextMenu(immediate: true);
         if (_rightOpen) SetRightOpen(false);
-        TitleText.Text = "Plain Frame";
+        TitleText.Text = "";
+        UpdateCaptionTone();
+        SyncWindowFrameTheme();
         EmptyStatePanel.Visibility = Visibility.Visible;
-        EmptyStatePanel.Opacity = Math.Clamp(1.0 - _animSettings.Current, 0.0, 1.0);
+        _animHome.SetImmediate(1);
+        EmptyStatePanel.Opacity = 1;
         EmptyStatePanel.IsHitTestVisible = !_settingsOpen;
-        HomeSettingsBtn.Visibility = Visibility.Visible;
-        HomeSettingsBtn.Opacity = Math.Clamp(1.0 - _animSettings.Current, 0.0, 1.0);
-        HomeSettingsBtn.IsHitTestVisible = !_settingsOpen && !_rightOpen;
         UpdateHomeLastDirUi();
+        RefreshResumeCard();
         UpdateAdaptiveHomeCentering();
+        RevealHome();
         UpdateTitleBarVisibility(immediate: true);
         RefreshFullscreenCursorPolicy();
         UpdateSleepPrevention();
@@ -1106,26 +909,18 @@ public sealed partial class MainWindow
 
     private void SetPlaylistSortMode(PlaylistSortMode mode)
     {
-        if (_sortMode == mode)
-        {
-            _sortAsc = !_sortAsc;
-        }
-        else
-        {
-            _sortMode = mode;
-            _sortAsc = mode == PlaylistSortMode.Name;
-            if (mode == PlaylistSortMode.Duration)
-            {
-                _showPlaylistDurations = true;
-            }
-        }
+        var order = CurrentOrder;
+        order.Ascending = order.Mode == mode ? !order.Ascending : mode == PlaylistSortMode.Name;
+        order.Mode = mode;
+        if (_browsing) _folderOrder = order;
+        else _queueOrder = order;
 
-        if (_playlist.Count > 1)
+        if (!_browsing && _playlist.Count > 1)
         {
             SortPlaylistItems(_playlist, keepCurrentPath: _hasMedia ? _currentPath : null);
             ResetShuffleBag();
         }
-        if (_browseVideos.Count > 1)
+        if (_browsing && _browseVideos.Count > 1)
         {
             SortPlaylistItems(_browseVideos);
         }
@@ -1135,18 +930,16 @@ public sealed partial class MainWindow
         if (_rightOpen && _rightTab == RightPanelTab.Playlist)
         {
             RebuildPlaylistUi();
+            if (!_browsing) ScrollActivePlaylistIntoView();
         }
 
-        if (_showPlaylistDurations)
-        {
-            PopulateDisplayedDurationsAsync();
-        }
+        PopulateDisplayedDurationsAsync();
     }
 
     private void PopulateDisplayedDurationsAsync()
     {
-        if (!_showPlaylistDurations) return;
-        bool viewingActive = IsViewingActivePlaylist();
+        if ((!_rightOpen || _rightTab != RightPanelTab.Playlist) && CurrentOrder.Mode != PlaylistSortMode.Duration) return;
+        bool viewingActive = !_browsing;
         var list = viewingActive ? _playlist : _browseVideos;
         if (list.Count == 0) return;
 
@@ -1171,7 +964,7 @@ public sealed partial class MainWindow
                 if (probeId != _durationProbeId) return;
 
                 bool playlistUpdated = false;
-                foreach (var it in _playlist)
+                if (viewingActive) foreach (var it in _playlist)
                 {
                     if (updates.TryGetValue(it.Path, out double d) && it.Duration <= 0)
                     {
@@ -1193,7 +986,7 @@ public sealed partial class MainWindow
                     }
                 }
 
-                if (_sortMode == PlaylistSortMode.Duration)
+                if (CurrentOrder.Mode == PlaylistSortMode.Duration)
                 {
                     if (playlistUpdated)
                     {
@@ -1206,7 +999,7 @@ public sealed partial class MainWindow
                     }
                 }
 
-                if ((playlistUpdated || browseUpdated) && _rightOpen && _rightTab == RightPanelTab.Playlist && _showPlaylistDurations)
+                if ((playlistUpdated || browseUpdated) && _rightOpen && _rightTab == RightPanelTab.Playlist)
                 {
                     RebuildPlaylistUi();
                 }
@@ -1342,8 +1135,10 @@ public sealed partial class MainWindow
 
     private void UpdatePlayPauseUi()
     {
-        PlayGlyph.Visibility = _isPaused ? Visibility.Visible : Visibility.Collapsed;
-        PauseGlyph.Visibility = _isPaused ? Visibility.Collapsed : Visibility.Visible;
+        bool changed = (PlayGlyph.Visibility == Visibility.Visible) != _isPaused;
+        PlayGlyph.Visibility = VisibleIf(_isPaused);
+        PauseGlyph.Visibility = VisibleIf(!_isPaused);
+        if (changed && _oscShown) FilmMotion.Reveal(_isPaused ? PlayGlyph : PauseGlyph, 120, from: .32f);
         ToolTipService.SetToolTip(PlayPauseBtn, T(_isPaused ? "osc.play" : "osc.pause"));
     }
 

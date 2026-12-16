@@ -122,9 +122,8 @@ public sealed unsafe class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.Syste
     // Fallback CompositionVisualSurface (used only if Direct2D init ever fails)
     private Wuc.ContainerVisual? _fallbackRoot;
     private Wuc.CompositionVisualSurface? _fallbackSurface;
-    private Wuc.SpriteVisual? _fallbackSidebar;
-    private Wuc.ShapeVisual? _fallbackOsc;
-    private Wuc.CompositionRoundedRectangleGeometry? _fallbackOscGeom;
+    private Wuc.ShapeVisual? _fallbackSidebar;
+    private Wuc.CompositionRoundedRectangleGeometry? _fallbackSidebarGeom;
     private Wuc.ShapeVisual? _fallbackSettings;
     private Wuc.CompositionRoundedRectangleGeometry? _fallbackSettingsGeom;
     private Wuc.ShapeVisual? _fallbackMenu;
@@ -145,7 +144,6 @@ public sealed unsafe class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.Syste
     private bool _homeVisible = true;
     private int _batchDepth;
     private bool _maskDirty;
-    private (bool vis, double x, double y, double w, double h, float opacity) _oscRect;
     private (bool vis, double x, double y, double w, double h, float opacity) _sidebarRect;
     private (bool vis, double x, double y, double w, double h, float opacity) _settingsRect;
     private (bool vis, double x, double y, double w, double h, float opacity) _menuRect;
@@ -584,9 +582,8 @@ public sealed unsafe class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.Syste
             if (py + ph > maxY) maxY = py + ph;
         }
 
-        Collect(_sidebarRect, 0f);
-        Collect(_oscRect, 12f);
-        Collect(_settingsRect, 10f);
+        Collect(_sidebarRect, 18f);
+        Collect(_settingsRect, 18f);
         Collect(_menuRect, 10f);
 
         if (count == 0)
@@ -780,13 +777,8 @@ public sealed unsafe class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.Syste
         _fallbackRoot = compositor.CreateContainerVisual();
         _fallbackRoot.Size = new Vector2(pw, ph);
 
-        _fallbackSidebar = compositor.CreateSpriteVisual();
-        _fallbackSidebar.Brush = white;
-        _fallbackSidebar.IsVisible = false;
-        _fallbackRoot.Children.InsertAtTop(_fallbackSidebar);
-
-        (_fallbackOsc, _fallbackOscGeom) = CreateFallbackRounded(compositor, white, 12f);
-        (_fallbackSettings, _fallbackSettingsGeom) = CreateFallbackRounded(compositor, white, 10f);
+        (_fallbackSidebar, _fallbackSidebarGeom) = CreateFallbackRounded(compositor, white, 18f);
+        (_fallbackSettings, _fallbackSettingsGeom) = CreateFallbackRounded(compositor, white, 18f);
         (_fallbackMenu, _fallbackMenuGeom) = CreateFallbackRounded(compositor, white, 10f);
 
         _fallbackSurface = compositor.CreateVisualSurface();
@@ -814,22 +806,11 @@ public sealed unsafe class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.Syste
         float ph = MathF.Max(1f, MathF.Round(_winH * _scale));
         if (_fallbackRoot is not null) _fallbackRoot.Size = new Vector2(pw, ph);
         if (_fallbackSurface is not null) _fallbackSurface.SourceSize = new Vector2(pw, ph);
-        if (_fallbackOscGeom is not null) _fallbackOscGeom.CornerRadius = new Vector2(12f * _scale, 12f * _scale);
-        if (_fallbackSettingsGeom is not null) _fallbackSettingsGeom.CornerRadius = new Vector2(10f * _scale, 10f * _scale);
+        if (_fallbackSidebarGeom is not null) _fallbackSidebarGeom.CornerRadius = new Vector2(18f * _scale, 18f * _scale);
+        if (_fallbackSettingsGeom is not null) _fallbackSettingsGeom.CornerRadius = new Vector2(18f * _scale, 18f * _scale);
         if (_fallbackMenuGeom is not null) _fallbackMenuGeom.CornerRadius = new Vector2(10f * _scale, 10f * _scale);
 
-        if (_fallbackSidebar is not null)
-        {
-            bool show = _sidebarRect.vis && _sidebarRect.w > 0 && _sidebarRect.h > 0 && _sidebarRect.opacity > 0.004f;
-            _fallbackSidebar.IsVisible = show;
-            if (show)
-            {
-                _fallbackSidebar.Opacity = Math.Clamp(_sidebarRect.opacity, 0f, 1f);
-                _fallbackSidebar.Offset = new Vector3((float)(_sidebarRect.x * _scale), (float)(_sidebarRect.y * _scale), 0f);
-                _fallbackSidebar.Size = new Vector2(MathF.Round((float)(_sidebarRect.w * _scale)), MathF.Round((float)(_sidebarRect.h * _scale)));
-            }
-        }
-        UpdateFallbackRounded(_fallbackOsc, _fallbackOscGeom, _oscRect);
+        UpdateFallbackRounded(_fallbackSidebar, _fallbackSidebarGeom, _sidebarRect);
         UpdateFallbackRounded(_fallbackSettings, _fallbackSettingsGeom, _settingsRect);
         UpdateFallbackRounded(_fallbackMenu, _fallbackMenuGeom, _menuRect);
     }
@@ -924,12 +905,6 @@ public sealed unsafe class MaskedAcrylicBackdrop : Microsoft.UI.Xaml.Media.Syste
             _lastDrawnCount = -1;
             ScheduleRender();
         }
-    }
-
-    public void SetOscRect(bool visible, double x, double y, double w, double h, float opacity = 1f)
-    {
-        _oscRect = (visible, x, y, w, h, opacity);
-        ScheduleRender();
     }
 
     public void SetSidebarRect(bool visible, double x, double y, double w, double h, float opacity = 1f)

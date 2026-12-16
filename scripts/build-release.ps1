@@ -1,4 +1,4 @@
-# Builds self-contained Windows 11 x64 portable ZIP and native Win11 Acrylic Setup installer into dist/
+# Builds self-contained Windows 11 x64 portable ZIP and native Win11 film Setup installer into dist/
 # Zero external installer tool dependencies! Clean root layout: PlainFrame/PlainFrame.exe + PlainFrame/app/
 param(
     [switch]$NoRestore
@@ -14,7 +14,8 @@ $LauncherCs = Join-Path $Root 'build\launcher.cs'
 $SetupCs = Join-Path $Root 'build\PlainFrameSetup.cs'
 $SetupManifest = Join-Path $Root 'build\setup.manifest'
 $DistDir = Join-Path $Root 'dist'
-$PackageRoot = Join-Path $DistDir 'PlainFrame'
+$Stage = Join-Path $DistDir ("staging-" + [Guid]::NewGuid().ToString("N"))
+$PackageRoot = Join-Path $Stage 'PlainFrame'
 $PublishDir = Join-Path $PackageRoot 'app'
 
 if (-not (Test-Path $LibMpv)) {
@@ -29,11 +30,10 @@ if (-not $Version) { throw 'Could not read <Version> from PlainFrame.csproj' }
 $ZipPath = Join-Path $DistDir "PlainFrame-$Version-portable-win-x64.zip"
 $SetupPath = Join-Path $DistDir "PlainFrame-$Version-setup.exe"
 
-Write-Host "=== Packaging Plain Frame v$Version (WinUI 3 x64 self-contained + Acrylic Setup) ===" -ForegroundColor Cyan
+Write-Host "=== Packaging Plain Frame v$Version (WinUI 3 x64 self-contained + Setup) ===" -ForegroundColor Cyan
 
-if (Test-Path $DistDir) {
-    Remove-Item -Path $DistDir -Recurse -Force
-}
+# Keep previous downloads, test output and portable installs intact. Only trim this fresh staging folder.
+if (Test-Path -LiteralPath $Stage) { throw "Unexpected staging collision: $Stage" }
 New-Item -ItemType Directory -Force -Path $PublishDir | Out-Null
 
 # 1. Self-contained publish into PlainFrame/app/
@@ -48,13 +48,14 @@ $PublishArgs = @(
     '-p:DebugSymbols=false',
     '-o', $PublishDir
 )
+$PublishArgs += '-p:ReviewUI=false'
 if ($NoRestore) { $PublishArgs += '--no-restore' }
 
 Write-Host '-> Running dotnet publish into app/...'
 & dotnet @PublishArgs
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-$RequiredFiles = @('PlainFrame.exe', 'App.xbf', 'Views\MainWindow.xbf', 'PlainFrame.pri', 'libmpv-2.dll', 'icon.ico')
+$RequiredFiles = @('PlainFrame.exe', 'App.xbf', 'Views\MainWindow.xbf', 'Views\FilmResources.xbf', 'Views\FilmTile.xbf', 'PlainFrame.pri', 'libmpv-2.dll', 'icon.ico')
 foreach ($rel in $RequiredFiles) {
     $full = Join-Path $PublishDir $rel
     if (-not (Test-Path $full)) {
@@ -129,17 +130,20 @@ $KeepLocales = @('en-us', 'zh-cn', 'zh-hans')
 Get-ChildItem -Path $PublishDir -Directory | ForEach-Object {
     $name = $_.Name
     if ($name -match '^[a-z]{2,3}(-[A-Za-z0-9]{2,8})+$' -and ($KeepLocales -notcontains $name.ToLowerInvariant())) {
-        Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        $locale = (Resolve-Path -LiteralPath $_.FullName).Path
+        if ((Split-Path -Parent $locale) -ne (Resolve-Path -LiteralPath $PublishDir).Path -or
+            ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unexpected locale folder $locale" }
+        Remove-Item -LiteralPath $locale -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
 # 3. Compile tiny inbox .NET Framework x64 root launcher (PlainFrame/PlainFrame.exe -> app/PlainFrame.exe)
-$FxDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+$FxDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $WpfDir = Join-Path $FxDir 'WPF'
 $CscExe = Join-Path $FxDir 'csc.exe'
 if (-not (Test-Path $CscExe)) { throw "Inbox csc.exe not found at $CscExe" }
 
-$VerInfoCs = Join-Path $DistDir 'BuildVersion.cs'
+$VerInfoCs = Join-Path $Stage 'BuildVersion.cs'
 Set-Content -Path $VerInfoCs -Encoding UTF8 -Value @"
 using System.Reflection;
 [assembly: AssemblyVersion("$Version.0")]
@@ -155,17 +159,30 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $LauncherOut)) {
 
 # 4. Create Portable ZIP (top-level inside PlainFrame/: ONLY PlainFrame.exe + app/)
 Write-Host "-> Creating portable ZIP: $ZipPath"
+$StagedZip = Join-Path $Stage (Split-Path $ZipPath -Leaf)
+$StagedSetup = Join-Path $Stage (Split-Path $SetupPath -Leaf)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory(
     $PackageRoot,
-    $ZipPath,
+    $StagedZip,
     [System.IO.Compression.CompressionLevel]::Optimal,
     $true
 )
 
-# 5. Build Native Windows 11 Frosted Acrylic Setup Installer (64-bit WPF stub + appended ZIP payload)
-$StubOut = Join-Path $DistDir 'PlainFrameSetupStub.exe'
-Write-Host "-> Compiling Win11 Acrylic Setup UI: $SetupPath"
+# Keep the trusted application file list inside the setup and uninstall stub, never in a user-editable sidecar.
+$Inventory = Join-Path $Stage 'PlainFrame.files'
+$ManifestLines = Get-ChildItem -LiteralPath $PackageRoot -File -Recurse | ForEach-Object {
+    $relative = $_.FullName.Substring($PackageRoot.Length + 1)
+    (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + " " + $relative
+}
+[IO.File]::WriteAllLines($Inventory, [string[]]$ManifestLines, [Text.UTF8Encoding]::new($false))
+$Cleanup = Join-Path $Root 'build\CleanAfterExit.ps1'
+$SetupView = Join-Path $Root 'build\SetupView.xaml'
+$SetupFiles = Join-Path $Root 'build\SetupFiles.cs'
+
+# 5. Build Native Windows 11 Setup Installer (64-bit WPF stub + appended ZIP payload)
+$StubOut = Join-Path $Stage 'PlainFrameSetupStub.exe'
+Write-Host "-> Compiling Win11 Setup UI: $SetupPath"
 & $CscExe /nologo /target:winexe /platform:x64 /optimize+ `
     "/win32icon:$IconIco" `
     "/win32manifest:$SetupManifest" `
@@ -177,11 +194,14 @@ Write-Host "-> Compiling Win11 Acrylic Setup UI: $SetupPath"
     /r:System.IO.Compression.dll `
     /r:System.IO.Compression.FileSystem.dll `
     /r:System.Windows.Forms.dll `
-    "/out:$StubOut" $SetupCs $VerInfoCs
+    "/resource:$Cleanup,CleanAfterExit.ps1" `
+    "/resource:$SetupView,SetupView.xaml" `
+    "/resource:$Inventory,PlainFrame.files" `
+    "/out:$StubOut" $SetupCs $SetupFiles $VerInfoCs
 
 Remove-Item -Path $VerInfoCs -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $StubOut)) {
-    throw "Failed to compile Acrylic Setup stub (exit $LASTEXITCODE)"
+    throw "Failed to compile Setup stub (exit $LASTEXITCODE)"
 }
 
 # Assemble final self-extracting setup: [Stub][ZIP][Int64 payloadOffset][ASCII "PFSETUP1"]
@@ -190,10 +210,10 @@ $PayloadOffset = [Int64]$StubBytes.LongLength
 $OffsetBytes = [BitConverter]::GetBytes($PayloadOffset)
 $MagicBytes = [Text.Encoding]::ASCII.GetBytes('PFSETUP1')
 
-$OutStream = [IO.File]::Create($SetupPath)
+$OutStream = [IO.File]::Create($StagedSetup)
 try {
     $OutStream.Write($StubBytes, 0, $StubBytes.Length)
-    $ZipStream = [IO.File]::OpenRead($ZipPath)
+    $ZipStream = [IO.File]::OpenRead($StagedZip)
     try {
         $ZipStream.CopyTo($OutStream)
     } finally {
@@ -205,6 +225,14 @@ try {
     $OutStream.Dispose()
 }
 Remove-Item -Path $StubOut -Force -ErrorAction SilentlyContinue
+
+Move-Item -LiteralPath $StagedZip -Destination $ZipPath -Force
+Move-Item -LiteralPath $StagedSetup -Destination $SetupPath -Force
+$stageFull = (Resolve-Path -LiteralPath $Stage).Path
+$distFull = (Resolve-Path -LiteralPath $DistDir).Path
+if ((Split-Path $stageFull -Parent) -eq $distFull -and (Split-Path $stageFull -Leaf) -match '^staging-[a-f0-9]{32}$') {
+    Remove-Item -LiteralPath $stageFull -Recurse -Force
+}
 
 $ZipSize = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 1)
 $SetupSize = [Math]::Round((Get-Item $SetupPath).Length / 1MB, 1)
